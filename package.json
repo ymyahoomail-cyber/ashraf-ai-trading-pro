@@ -1,0 +1,21 @@
+{
+  "name": "ashraf-ai-trading-pro",
+  "version": "5.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "d3-dsv": "^3.0.1",
+    "jszip": "^3.10.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "esbuild": "*",
+    "ws": "*"
+  },
+  "description": "Ashraf AI Trading Pro - chat UI, deterministic backtester, Angel One SmartAPI backend"
+}

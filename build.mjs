@@ -1,0 +1,24 @@
+import * as esbuild from 'esbuild';
+import { mkdirSync, readFileSync, writeFileSync, copyFileSync, readdirSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+rmSync('dist', { recursive: true, force: true });
+mkdirSync('dist', { recursive: true });
+const common = { bundle: true, minify: true, format: 'esm', target: 'es2022', outdir: 'dist', entryNames: '[name]-[hash]', chunkNames: 'chunk-[hash]', metafile: true, legalComments: 'none', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' } };
+const outputs = r => Object.entries(r.metafile.outputs).map(([f, o]) => [f.replace('dist/', ''), o]);
+const worker = await esbuild.build({ ...common, entryPoints: ['src/worker/scan.worker.ts'] });
+const workerFile = outputs(worker).find(([, o]) => o.entryPoint)[0];
+const app = await esbuild.build({ ...common, entryPoints: ['src/ui/main.tsx'], splitting: true, define: { ...common.define, __WORKER__: JSON.stringify(workerFile) } });
+const main = outputs(app).find(([, o]) => o.entryPoint === 'src/ui/main.tsx')[0];
+const css = (await esbuild.transform(readFileSync('src/ui/style.css', 'utf8'), { loader: 'css', minify: true })).code.trim();
+const boot = `try{var t=localStorage.getItem('theme')||'dark';document.documentElement.dataset.theme=t==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):t}catch(e){}`;
+const csp = `default-src 'self'; script-src 'self' 'sha256-${createHash('sha256').update(boot).digest('base64')}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'`;
+// Modules the first screen needs are preloaded so they download in parallel.
+const preload = app.metafile.outputs['dist/' + main].imports.filter(i => i.kind === 'import-statement').map(i => `<link rel="modulepreload" href="${i.path.replace('dist/', '')}">`).join('');
+writeFileSync('dist/index.html', `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="theme-color" content="#0a0f18"><title>Ashraf AI Trading Pro</title><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon-192.png"><script>${boot}</script><style>${css}</style>${preload}</head><body><div id="root"></div><script type="module" src="${main}"></script></body></html>`);
+for (const f of readdirSync('public')) if (f !== 'sw.js') copyFileSync('public/' + f, 'dist/' + f);
+const files = readdirSync('dist').sort();
+const version = createHash('sha256').update(files.map(f => f + readFileSync('dist/' + f)).join('')).digest('hex').slice(0, 10);
+writeFileSync('dist/sw.js', readFileSync('public/sw.js', 'utf8').replace('__VERSION__', version).replace('__FILES__', JSON.stringify(['./', ...files])));
+let total = 0;
+for (const f of files) { const n = readFileSync('dist/' + f).length; total += n; if (/\.(js|html)$/.test(f)) console.log(f.padEnd(28), (n / 1024).toFixed(1), 'KB'); }
+console.log('version', version, 'total', (total / 1024).toFixed(0), 'KB');

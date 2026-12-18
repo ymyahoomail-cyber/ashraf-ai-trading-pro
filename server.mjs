@@ -1,0 +1,286 @@
+// Ashraf AI Trading Pro — backend for Angel One SmartAPI. Node 22+, no npm packages.
+// Secrets come from environment variables only. Broker tokens stay on this server.
+import http from 'node:http';
+import { createHmac, createHash, randomBytes, timingSafeEqual, createCipheriv, createDecipheriv } from 'node:crypto';
+import { readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { join, extname, normalize, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const IST = 330 * 60000, DAY = 86400000;
+const istString = ms => new Date(ms + IST).toISOString().slice(0, 16).replace('T', ' ');
+/** Angel One sessions end at midnight IST. */
+export const nextMidnightIST = (now = Date.now()) => (Math.floor((now + IST) / DAY) + 1) * DAY - IST;
+
+export const INTERVALS = { '1m': ['ONE_MINUTE', 30], '3m': ['THREE_MINUTE', 60], '5m': ['FIVE_MINUTE', 100], '15m': ['FIFTEEN_MINUTE', 200], '30m': ['THIRTY_MINUTE', 200], '1h': ['ONE_HOUR', 400], '1d': ['ONE_DAY', 2000] };
+
+/** SmartAPI WebSocket 2.0 packet (little endian, prices in paise). */
+export function parseTick(buf) {
+  const b = Buffer.from(buf);
+  if (b.length < 51) return null;
+  const n = o => Number(b.readBigInt64LE(o)), price = o => n(o) / 100;
+  const end = b.indexOf(0, 2);
+  const t = { mode: b[0], exchangeType: b[1], token: b.toString('utf8', 2, end < 0 || end > 27 ? 27 : end), time: n(35), ltp: price(43) };
+  if (t.mode >= 2 && b.length >= 123) Object.assign(t, { volume: n(67), open: price(91), high: price(99), low: price(107), prevClose: price(115) });
+  return t;
+}
+
+export function createApp(env = process.env) {
+  const cfg = {
+    apiKey: env.ANGEL_API_KEY || '', clientCode: (env.ANGEL_CLIENT_CODE || '').toUpperCase(), password: env.APP_PASSWORD || '',
+    publicIp: env.PUBLIC_IP || '', base: env.ANGEL_BASE || 'https://apiconnect.angelone.in', login: env.ANGEL_LOGIN || 'https://smartapi.angelone.in/publisher-login',
+    ws: env.ANGEL_WS || 'wss://smartapisocket.angelone.in/smart-stream', master: env.ANGEL_MASTER || 'https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json',
+    llmUrl: (env.LLM_BASE_URL || '').replace(/\/$/, ''), llmKey: env.LLM_API_KEY || '', llmModel: env.LLM_MODEL || '',
+    appDir: env.APP_DIR || join(HERE, '..', 'dist'), sessionFile: env.SESSION_FILE || join(HERE, '.session.enc'), secure: env.INSECURE_COOKIE !== '1',
+    gap: Number(env.REQUEST_GAP_MS ?? 400),
+  };
+  if (cfg.password.length < 12) throw new Error('APP_PASSWORD must be set and at least 12 characters.');
+  const key = createHash('sha256').update('ashraf|' + cfg.password + '|' + cfg.apiKey).digest();
+  const configured = () => !!(cfg.apiKey && cfg.clientCode);
+
+  // ---- app login (HttpOnly cookie) ----
+  const sign = s => createHmac('sha256', key).update(s).digest('base64url');
+  const same = (a, b) => { const x = createHash('sha256').update(a).digest(), y = createHash('sha256').update(b).digest(); return timingSafeEqual(x, y); };
+  const cookie = req => /(?:^|; )ashraf=([^;]+)/.exec(req.headers.cookie || '')?.[1] || '';
+  const unlocked = req => { const [exp, mac] = cookie(req).split('.'); return !!mac && Number(exp) > Date.now() && same(mac, sign(exp)); };
+  const setCookie = (res, value, age) => res.setHeader('Set-Cookie', `ashraf=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${cfg.secure ? '; Secure' : ''}`);
+  let fails = [];
+
+  // ---- broker session (encrypted at rest) ----
+  let session = null, pendingUntil = 0;
+  const seal = obj => { const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', key, iv), d = Buffer.concat([c.update(JSON.stringify(obj)), c.final()]); return Buffer.concat([iv, c.getAuthTag(), d]); };
+  const unseal = b => { const d = createDecipheriv('aes-256-gcm', key, b.subarray(0, 12)); d.setAuthTag(b.subarray(12, 28)); return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString()); };
+  const ready = readFile(cfg.sessionFile).then(b => { session = unseal(b); }).catch(() => {});
+  const save = () => session ? writeFile(cfg.sessionFile, seal(session), { mode: 0o600 }) : rm(cfg.sessionFile, { force: true });
+  const active = () => session && session.expiresAt > Date.now() ? session : null;
+  async function drop() { session = null; await save(); feed.close('disconnected'); }
+
+  const headers = jwt => ({ 'Content-Type': 'application/json', Accept: 'application/json', 'X-UserType': 'USER', 'X-SourceID': 'WEB',
+    'X-ClientLocalIP': '127.0.0.1', 'X-ClientPublicIP': cfg.publicIp || '127.0.0.1', 'X-MACAddress': '00:00:00:00:00:00', 'X-PrivateKey': cfg.apiKey, ...(jwt ? { Authorization: 'Bearer ' + jwt } : {}) });
+  const fail = (status, message, code) => Object.assign(new Error(message), { status, code });
+
+  // One request at a time with a gap keeps us under the provider's rate limit.
+  let chain = Promise.resolve(), lastCall = 0;
+  const queued = fn => { const p = chain.then(async () => { const wait = lastCall + cfg.gap - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait)); lastCall = Date.now(); return fn(); }); chain = p.catch(() => {}); return p; };
+
+  async function angel(path, body, { retry = 2, signal } = {}) {
+    if (!active()) throw fail(401, 'Angel One is not connected or the session expired. Connect again.', 'angel_expired');
+    let res, json;
+    try {
+      res = await fetch(cfg.base + path, { method: body ? 'POST' : 'GET', headers: headers(session.jwt), body: body && JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]) });
+      const text = await res.text();
+      try { json = JSON.parse(text); } catch { json = { message: text.slice(0, 200) }; }
+    } catch (e) {
+      if (signal?.aborted) throw fail(499, 'Cancelled');
+      if (retry > 0) { await new Promise(r => setTimeout(r, cfg.gap * 2)); return angel(path, body, { retry: retry - 1, signal }); }
+      throw fail(502, 'Could not reach Angel One. Check the server\'s internet connection.');
+    }
+    const message = json.message || res.statusText, code = json.errorcode || json.errorCode || '';
+    if (res.status === 429 || /exceeding access rate|too many requests/i.test(message) || code === 'AB1021') {
+      if (retry > 0) { await new Promise(r => setTimeout(r, Math.max(cfg.gap * 4, 50))); return angel(path, body, { retry: retry - 1, signal }); }
+      throw fail(429, 'Angel One rate limit reached. Wait a minute and try again.');
+    }
+    if (['AG8001', 'AG8002', 'AG8003', 'AB1010'].includes(code) || res.status === 401) { await drop(); throw fail(401, 'Angel One session expired. Connect again.', 'angel_expired'); }
+    if (!res.ok || json.status === false) throw fail(502, `Angel One: ${message}${code ? ` (${code})` : ''}. If this mentions IP or access, check that the server's static IP is the one registered in your SmartAPI app.`);
+    return json.data;
+  }
+
+  // ---- instruments (public master file, refreshed daily) ----
+  let instruments = null, loadedAt = 0, loading = null;
+  async function master() {
+    if (instruments && Date.now() - loadedAt < DAY / 2) return instruments;
+    loading ??= (async () => {
+      const res = await fetch(cfg.master, { signal: AbortSignal.timeout(90000) });
+      if (!res.ok) throw fail(502, 'Instrument list could not be downloaded from Angel One.');
+      const out = [];
+      for (const i of await res.json()) {
+        const nse = i.exch_seg === 'NSE' && /-(EQ|BE)$/.test(i.symbol);
+        const bse = i.exch_seg === 'BSE' && !i.instrumenttype;
+        if (nse || bse) out.push({ token: String(i.token), exchange: i.exch_seg, symbol: i.symbol.replace(/-(EQ|BE)$/, ''), name: i.name });
+      }
+      instruments = out; loadedAt = Date.now(); return out;
+    })().finally(() => { loading = null; });
+    return loading;
+  }
+  async function search(q) {
+    const s = q.trim().toUpperCase();
+    if (s.length < 2) return [];
+    const rank = i => i.symbol === s ? 0 : i.symbol.startsWith(s) ? 1 : i.symbol.includes(s) || i.name.toUpperCase().includes(s) ? 2 : 9;
+    return (await master()).map(i => [rank(i), i]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1].exchange.localeCompare(b[1].exchange) * -1).slice(0, 20).map(x => x[1]);
+  }
+
+  // ---- history ----
+  async function candles(exchange, token, tf, from, to, signal) {
+    const spec = INTERVALS[tf];
+    if (!spec || !['NSE', 'BSE'].includes(exchange) || !/^\d{1,10}$/.test(token) || !/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to) || from > to) throw fail(400, 'Bad history request.');
+    const [interval, span] = spec, rows = new Map();
+    const start = Date.parse(from + 'T00:00:00Z');
+    let end = Date.parse(to + 'T00:00:00Z'), empty = 0, requests = 0;
+    const fmt = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+    let until = fmt(end + (15 * 60 + 30) * 60000);
+    while (end >= start && requests < 120) {
+      const a = Math.max(start, end - (span - 1) * DAY);
+      const data = await queued(() => angel('/rest/secure/angelbroking/historical/v1/getCandleData', { exchange, symboltoken: token, interval, fromdate: fmt(a + (9 * 60) * 60000), todate: until }, { signal })) || [];
+      requests++;
+      let first = null;
+      for (const r of data) { const t = String(r[0]); first ??= t; rows.set(t, r.slice(0, 6)); }
+      // Some accounts get at most 500 rows per call: keep asking for the older remainder.
+      if (data.length >= 500 && first && Date.parse(first.slice(0, 10) + 'T00:00:00Z') > a + 5 * DAY) {
+        const prevEnd = Date.parse(first.slice(0, 16) + ':00Z') - 60000;
+        end = Date.parse(first.slice(0, 10) + 'T00:00:00Z'); until = fmt(prevEnd); continue;
+      }
+      empty = data.length ? 0 : empty + 1;
+      if (empty >= 2) break; // nothing older is available
+      end = a - DAY; until = fmt(end + (15 * 60 + 30) * 60000);
+    }
+    return { candles: [...rows.keys()].sort().map(k => rows.get(k)), truncated: requests >= 120 };
+  }
+
+  // ---- live feed: one upstream socket shared by all browser tabs, relayed as Server-Sent Events ----
+  const feed = {
+    ws: null, clients: new Set(), ping: null, retry: null, delay: 1000, lastPong: 0, state: 'idle',
+    send(c, event, data) { c.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); },
+    status(state) { this.state = state; for (const c of this.clients) this.send(c, 'status', { state }); },
+    subscribe(action, c) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ correlationID: 'ashraf', action, params: { mode: 2, tokenList: [{ exchangeType: c.exchange === 'BSE' ? 3 : 1, tokens: [c.token] }] } })); },
+    add(c) { if (this.clients.size >= 10) return false; this.clients.add(c); if (this.ws?.readyState === 1) { this.subscribe(1, c); this.send(c, 'status', { state: 'connected' }); } else { this.send(c, 'status', { state: 'connecting' }); this.open(); } return true; },
+    remove(c) { this.clients.delete(c); if (![...this.clients].some(x => x.token === c.token && x.exchange === c.exchange)) this.subscribe(0, c); if (!this.clients.size) this.close(); },
+    open() {
+      if (this.ws || !this.clients.size) return;
+      clearTimeout(this.retry);
+      if (!active()) return this.status('expired');
+      const ws = this.ws = new WebSocket(cfg.ws, { headers: { Authorization: 'Bearer ' + session.jwt, 'x-api-key': cfg.apiKey, 'x-client-code': cfg.clientCode, 'x-feed-token': session.feed } });
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        this.delay = 1000; this.lastPong = Date.now();
+        for (const c of this.clients) this.subscribe(1, c);
+        this.status('connected');
+        this.ping = setInterval(() => { if (Date.now() - this.lastPong > 35000) return ws.close(); try { ws.send('ping'); } catch {} }, 10000);
+      };
+      ws.onmessage = e => {
+        this.lastPong = Date.now();
+        if (typeof e.data === 'string') return;
+        const t = parseTick(e.data);
+        if (t) for (const c of this.clients) if (c.token === t.token && (c.exchange === 'BSE' ? 3 : 1) === t.exchangeType) this.send(c, 'tick', t);
+      };
+      ws.onerror = () => {};
+      ws.onclose = () => {
+        if (this.ws !== ws) return;
+        clearInterval(this.ping); this.ws = null;
+        if (!this.clients.size) return;
+        this.status('reconnecting');
+        this.retry = setTimeout(() => this.open(), this.delay);
+        this.delay = Math.min(this.delay * 2, 30000);
+      };
+    },
+    close(state) { clearInterval(this.ping); clearTimeout(this.retry); const ws = this.ws; this.ws = null; ws?.close(); if (state) this.status(state); },
+  };
+
+  // ---- HTTP ----
+  const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+  const redirect = (res, to) => { res.writeHead(302, { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); res.end(); };
+  const body = req => new Promise((ok, no) => { let s = ''; req.on('data', d => { s += d; if (s.length > 200000) { req.destroy(); no(fail(413, 'Too large')); } }); req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { no(fail(400, 'Bad JSON')); } }); });
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+  async function serveStatic(res, path) {
+    const file = normalize(path === '/' ? '/index.html' : path);
+    try {
+      const full = join(cfg.appDir, file);
+      if (!full.startsWith(join(cfg.appDir, '/')) || !(await stat(full)).isFile()) throw 0;
+      res.writeHead(200, { 'Content-Type': TYPES[extname(full)] || 'application/octet-stream', 'Cache-Control': /-[A-Z0-9]{8}\.js$/.test(full) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+      res.end(await readFile(full));
+    } catch { res.writeHead(404); res.end('Not found'); }
+  }
+
+  async function route(req, res) {
+    await ready;
+    const url = new URL(req.url, 'http://x'), path = url.pathname;
+    if (!path.startsWith('/api/')) return serveStatic(res, path);
+    if (req.method === 'POST' && req.headers['x-ashraf'] !== '1') throw fail(403, 'Blocked');
+
+    if (path === '/api/status') {
+      const u = unlocked(req), a = active();
+      return json(res, 200, { server: true, unlocked: u, ...(u ? { configured: configured(), connected: !!a, expiresAt: a?.expiresAt ?? null, client: a?.client ?? null, expired: !!session && !a, ai: !!(cfg.llmUrl && cfg.llmKey && cfg.llmModel), feed: feed.state } : {}) });
+    }
+    if (path === '/api/unlock' && req.method === 'POST') {
+      fails = fails.filter(t => Date.now() - t < 900000);
+      if (fails.length >= 8) throw fail(429, 'Too many wrong attempts. Wait 15 minutes.');
+      if (!same(String((await body(req)).password ?? ''), cfg.password)) { fails.push(Date.now()); throw fail(401, 'Wrong app password.'); }
+      const exp = String(Date.now() + 30 * DAY);
+      setCookie(res, `${exp}.${sign(exp)}`, 30 * 86400);
+      return json(res, 200, { ok: true });
+    }
+    // Angel One sends the browser here after login on Angel One's own page.
+    if (path === '/api/angel/callback') {
+      const jwt = url.searchParams.get('auth_token'), feedToken = url.searchParams.get('feed_token');
+      if (!unlocked(req) || Date.now() > pendingUntil) return redirect(res, '/#angel=not-started');
+      pendingUntil = 0;
+      if (!jwt || !feedToken) return redirect(res, '/#angel=failed');
+      session = { jwt, feed: feedToken, expiresAt: nextMidnightIST(), client: '' };
+      try {
+        const profile = await angel('/rest/secure/angelbroking/user/v1/getProfile');
+        const client = String(profile?.clientcode ?? '').toUpperCase();
+        if (client !== cfg.clientCode) { await drop(); return redirect(res, '/#angel=wrong-account'); }
+        session.client = client; feed.close(); await save(); feed.open();
+        return redirect(res, '/#angel=connected');
+      } catch { await drop(); return redirect(res, '/#angel=failed'); }
+    }
+
+    if (!unlocked(req)) throw fail(401, 'Enter your app password first.', 'locked');
+    if (path === '/api/logout' && req.method === 'POST') { setCookie(res, '', 0); return json(res, 200, { ok: true }); }
+    if (path === '/api/angel/login') {
+      if (!configured()) throw fail(503, 'Server is missing ANGEL_API_KEY or ANGEL_CLIENT_CODE.');
+      pendingUntil = Date.now() + 600000;
+      return redirect(res, `${cfg.login}?api_key=${encodeURIComponent(cfg.apiKey)}&state=${randomBytes(12).toString('hex')}`);
+    }
+    if (path === '/api/angel/disconnect' && req.method === 'POST') {
+      let remote = true;
+      if (active()) await angel('/rest/secure/angelbroking/user/v1/logout', { clientcode: cfg.clientCode }, { retry: 0 }).catch(() => { remote = false; });
+      await drop();
+      return json(res, 200, { ok: true, remote });
+    }
+    if (path === '/api/instruments') return json(res, 200, { items: await search(url.searchParams.get('q') || '') });
+    if (path === '/api/candles') {
+      const abort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) abort.abort(); });
+      const g = k => url.searchParams.get(k) || '';
+      return json(res, 200, await candles(g('exchange'), g('token'), g('tf'), g('from'), g('to'), abort.signal));
+    }
+    if (path === '/api/stream') {
+      const exchange = url.searchParams.get('exchange'), token = url.searchParams.get('token');
+      if (!['NSE', 'BSE'].includes(exchange) || !/^\d{1,10}$/.test(token || '')) throw fail(400, 'Bad stream request.');
+      if (!active()) throw fail(401, 'Angel One is not connected.', 'angel_expired');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      const client = { res, exchange, token };
+      if (!feed.add(client)) return res.end('event: status\ndata: {"state":"busy"}\n\n');
+      const keep = setInterval(() => { if (!active()) { feed.send(client, 'status', { state: 'expired' }); res.end(); } else res.write(': keep\n\n'); }, 15000);
+      res.on('close', () => { clearInterval(keep); feed.remove(client); });
+      return;
+    }
+    // Optional AI (any OpenAI-compatible provider). It only words explanations / proposes rules; it never calculates.
+    if (path === '/api/ai' && req.method === 'POST') {
+      if (!(cfg.llmUrl && cfg.llmKey && cfg.llmModel)) throw fail(503, 'No AI model is configured on the server.');
+      const { system, user } = await body(req);
+      const abort = new AbortController();
+      res.on('close', () => abort.abort());
+      const up = await fetch(cfg.llmUrl + '/chat/completions', { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.llmKey },
+        body: JSON.stringify({ model: cfg.llmModel, stream: true, temperature: 0.2, max_tokens: 700, messages: [{ role: 'system', content: String(system).slice(0, 6000) }, { role: 'user', content: String(user).slice(0, 12000) }] }) });
+      if (!up.ok || !up.body) throw fail(502, `AI provider error ${up.status}.`);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      for await (const chunk of up.body) res.write(chunk);
+      return res.end();
+    }
+    throw fail(404, 'Unknown request');
+  }
+
+  const server = http.createServer((req, res) => route(req, res).catch(e => {
+    if (res.headersSent) return res.end();
+    json(res, e.status || 500, { error: e.status ? e.message : 'Server error', code: e.code });
+  }));
+  server.on('close', () => feed.close());
+  return { server, feed, expire: () => { if (session) session.expiresAt = Date.now() - 1; } };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { server } = createApp();
+  const port = Number(process.env.PORT || 8080), host = process.env.HOST || '127.0.0.1';
+  server.listen(port, host, () => console.log(`Ashraf server on http://${host}:${port}`)); // request URLs are never logged
+}
