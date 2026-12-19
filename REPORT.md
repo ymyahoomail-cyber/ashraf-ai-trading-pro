@@ -23,3 +23,10 @@
 - Daily history is requested up to five years, subject to provider availability.
 - Intraday history has shorter provider limits; 1m, 5m/15m/30m, and 1h are restricted to recent periods. The 3m interval is not supported by the public fallback.
 - No guaranteed real-time quotes or order placement are provided by this fallback.
+
+## v5.1.1 date-range correction
+- Fixed the default download range: when the chat query has no explicit year selection, it now requests the most recent 3 years instead of requesting all data since 2000.
+- This addresses the `Yahoo Finance currently limits 1d history` message caused by the overly old default date range.
+- Added a regression test for the null-years default range.
+- Verified the date-range calculation with a standalone Node check.
+- Full npm tests/build remain unverified because `esbuild` is not installed in this environment; do not treat this ZIP as fully build-tested.
