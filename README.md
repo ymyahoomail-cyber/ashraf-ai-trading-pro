@@ -1,7 +1,11 @@
 # Ashraf AI Trading Pro v5
 
 Chat-style NSE/BSE pattern analysis. Calculations are deterministic JavaScript (no AI guessing numbers).
-Broker integration: **Angel One SmartAPI only** (no Upstox, no Zerodha).
+Market-data provider: **Yahoo Finance unofficial chart/search endpoints** (no API key; may be delayed, rate-limited, or change). Angel One remains an optional authenticated provider when a valid session is configured.
+
+## Data provider notes
+- Yahoo Finance chart/search endpoints are unofficial and may be delayed, rate-limited, blocked, or changed. No guaranteed real-time data.
+- Daily history is requested up to five years; intraday availability is more limited. CSV/XLSX import remains the dependable user-controlled path.
 
 ## Layout
 - `src/`      frontend (React + TypeScript, esbuild, Web Worker for scans)
