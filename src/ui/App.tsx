@@ -8,7 +8,7 @@ import { uid } from './brain';
 
 const page = (name: 'ChatHistory'|'Saved'|'Angel'|'MarketData'|'Settings') => lazy(() => import('./pages').then(m => ({ default: m[name] as React.ComponentType<any> })));
 const ChatHistory = page('ChatHistory'), Saved = page('Saved'), Angel = page('Angel'), MarketData = page('MarketData'), SettingsPage = page('Settings');
-const NAV: [Page|'new', string, string][] = [['new', '＋', 'New Chat'], ['history', '💬', 'Chat History'], ['saved', '★', 'Saved Analyses'], ['angel', '🔗', 'Angel One Connection'], ['data', '📊', 'Market Data'], ['settings', '⚙', 'Settings']];
+const NAV: [Page|'new', string, string][] = [['new', '＋', 'New Chat'], ['history', '💬', 'Chat History'], ['saved', '★', 'Saved Analyses'], ['angel', '🔗', 'Data Source'], ['data', '📊', 'Market Data'], ['settings', '⚙', 'Settings']];
 
 const newChat = (s: AppSettings, from?: Query): ChatT => ({ id: uid(), title: 'New chat', updatedAt: Date.now(), hasRun: false, messages: [], context: from ?? { ...defaultQuery(), settings: { horizon: s.horizon, sidewaysPct: s.sidewaysPct, overlap: s.overlap } } });
 

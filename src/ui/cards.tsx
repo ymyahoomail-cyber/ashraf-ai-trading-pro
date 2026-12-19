@@ -38,7 +38,7 @@ function Download({ query, meta, setContext }: { query: Query; meta: DatasetMeta
   const [found, setFound] = useState<Instrument[]|null>(null), [busy, setBusy] = useState(''), [note, setNote] = useState('');
   const abort = useRef<AbortController|null>(null);
   useEffect(() => () => abort.current?.abort(), []);
-  if (!status.server || !status.connected) return <p className="muted">{meta ? 'To update from Angel One, ' : 'No data on this device yet. Attach a CSV/XLSX with ＋, or '}<a onClick={() => go('angel')}>connect Angel One</a>.</p>;
+  if (!status.server || !status.marketData) return <p className="muted">{meta ? 'To update market data, ' : 'No data on this device yet. Attach a CSV/XLSX with ＋, or '}<a onClick={() => go('angel')}>check data source</a>.</p>;
   async function run(ins?: Instrument) {
     setNote(''); abort.current = new AbortController();
     try {
@@ -50,13 +50,13 @@ function Download({ query, meta, setContext }: { query: Query; meta: DatasetMeta
       }
       setFound(null);
       const base = downloadBase(query.timeframe), id = `${ins.exchange}:${ins.symbol}:${base}`, old = await db.dataset(id);
-      if (old && old.kind === 'imported' && !old.source.includes('API') && !confirm(`Merge Angel One data into your imported ${ins.symbol} data? Candles with the same date will be replaced.`)) return;
+      if (old && old.kind === 'imported' && !old.source.includes('API') && !confirm(`Merge downloaded market data into your imported ${ins.symbol} data? Candles with the same date will be replaced.`)) return;
       const [from, to] = downloadRange(query.years, old?.candles.length ? { first: old.candles[0].t, last: old.candles[old.candles.length - 1].t } : null);
       setBusy(`Downloading ${TF_LABEL[base]} ${from} → ${to}…`);
       const got = await fetchCandles(ins, base, from, to, abort.current.signal);
-      if (!got.candles.length) { setNote('Angel One returned no candles for this range.'); return; }
+      if (!got.candles.length) { setNote('No candles returned for this range. Try another date range or import a CSV.'); return; }
       const merged = mergeCandles(old?.candles ?? [], got.candles);
-      await db.putDataset({ id, symbol: ins.symbol, exchange: ins.exchange, base, token: ins.token, candles: merged.candles, source: old?.kind === 'imported' ? 'Angel One API + imported file' : 'Angel One Historical API', kind: 'historical', updatedAt: new Date().toISOString() });
+      await db.putDataset({ id, symbol: ins.symbol, exchange: ins.exchange, base, token: ins.token, candles: merged.candles, source: old?.kind === 'imported' ? 'Downloaded market data + imported file' : 'Downloaded historical market data', kind: 'historical', updatedAt: new Date().toISOString() });
       await refreshData();
       setNote(`${merged.added} new candle(s).${got.truncated ? ' Request limit reached; older history not included.' : ''}`);
       if (ins.symbol !== query.symbol || ins.exchange !== query.exchange) setContext({ ...query, symbol: ins.symbol, exchange: ins.exchange });
@@ -67,7 +67,7 @@ function Download({ query, meta, setContext }: { query: Query; meta: DatasetMeta
   return <div>
     <div className="row">
       {busy ? <><span className="muted"><span className="spinner" /> {busy}</span><button onClick={() => abort.current?.abort()}>Cancel</button></>
-        : <button onClick={() => run()}>⭳ {meta ? 'Update from Angel One' : 'Download from Angel One'}</button>}
+        : <button onClick={() => run()}>⭳ {meta ? 'Update market data' : 'Download market data'}</button>}
     </div>
     {found && <div className="found">{found.map(i => <button key={i.exchange + i.token} onClick={() => run(i)}><b>{i.symbol}</b> {i.exchange} – {i.name}</button>)}</div>}
     {note && <div className="note">{note}</div>}
@@ -85,7 +85,7 @@ function Live({ meta, query, onPrice }: { meta: DatasetMeta|null; query: Query; 
       try {
         ins = meta?.token ? { exchange: meta.exchange, token: meta.token } : (await searchInstruments(query.symbol)).find(i => i.symbol === query.symbol && i.exchange === query.exchange) ?? null;
         if (dead) return;
-        if (!ins) return setErr('Stock not found on Angel One.');
+        if (!ins) return setErr('Stock not found. Try the NSE/BSE symbol or import a CSV.');
         start();
       } catch (e) { setErr((e as Error).message); }
     })();

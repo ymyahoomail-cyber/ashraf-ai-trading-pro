@@ -40,38 +40,32 @@ export function Saved({ reopen }: { reopen: (h: HistoryItem) => void }) {
   </section>;
 }
 
-const RESULT: Record<string, string> = { connected: 'Angel One connected.', failed: 'Login did not complete. Try again.', 'wrong-account': 'That Angel One account does not match ANGEL_CLIENT_CODE on your server.', 'not-started': 'Login must be started from this page (and finished within 10 minutes).' };
+const RESULT: Record<string, string> = { connected: 'Angel One connected.' };
 export function Angel({ result }: { result: string }) {
   const { status, refreshStatus } = useApp();
   const [password, setPassword] = useState(''), [msg, setMsg] = useState(RESULT[result] ?? ''), [checking, setChecking] = useState(true);
   useEffect(() => { refreshStatus().finally(() => setChecking(false)); }, []);
   const post = async (path: string, body?: object) => { setMsg(''); try { const r = await api<any>(path, { method: 'POST', body: JSON.stringify(body ?? {}) }); await refreshStatus(); return r; } catch (e) { setMsg((e as Error).message); } };
-  const state = !status.server ? ['off', 'No backend server'] : !status.unlocked ? ['off', 'Locked'] : status.connected ? ['on', 'Connected'] : status.expired ? ['warn', 'Session expired'] : ['off', 'Not connected'];
   return <>
-    <section><h2>Angel One Connection</h2>
-      <p className="status"><i className={'dot ' + state[0]} /> <b id="connstate">{checking && !status.server ? 'Checking…' : state[1]}</b></p>
+    <section><h2>Market Data Source</h2>
+      <p className="status"><i className={'dot ' + (status.marketData && status.unlocked ? 'on' : 'off')} /> <b>{checking ? 'Checking…' : status.marketData ? 'Historical data provider available' : 'Backend unavailable'}</b></p>
       {msg && <div className="note">{msg}</div>}
-      {!status.server && !checking && <div className="note warn">This copy of the app has no backend (for example GitHub Pages). Angel One cannot work here because secrets cannot be stored safely. Set up your own server (guide: <b>SETUP-GUIDE.md</b>) and open the app from its address. To move your data there, use Settings → Export backup.</div>}
+      {!status.server && !checking && <div className="note warn">Backend server is not reachable. CSV/XLSX import, saved charts, scanner and analysis still work in this browser. Open the Render app address to download market data.</div>}
       {status.server && !status.unlocked && <form onSubmit={async e => { e.preventDefault(); await post('api/unlock', { password }); setPassword(''); }}>
         <label className="mini full-w">App password (APP_PASSWORD on your server)<input id="apppass" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
         <button className="primary">Unlock</button>
-        <p className="muted">This is your own server's password, not your Angel One PIN. The app never asks for your Angel One password, PIN or OTP.</p></form>}
-      {status.server && status.unlocked && <>
-        {!status.configured && <div className="note warn">Add ANGEL_API_KEY and ANGEL_CLIENT_CODE to the server's .env file and restart it.</div>}
-        {status.connected && <p>Client <b>{status.client}</b><br />Session expires: <b>{new Date(status.expiresAt!).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</b> (Angel One ends sessions daily at midnight)</p>}
-        <div className="row">
-          {status.configured && <a className="btn primary" href="api/angel/login">{status.connected ? 'Re-authenticate' : 'Connect Angel One'}</a>}
-          {status.connected && <button onClick={async () => { const r = await post('api/angel/disconnect'); if (r) setMsg(r.remote ? 'Disconnected.' : 'Removed from this server. Angel One could not be told; the session ends at midnight.'); }}>Disconnect</button>}
-          <button onClick={() => post('api/logout')}>Lock app</button>
-        </div>
-        <p className="muted">"Connect" opens Angel One's own login page. You type your client code, PIN and TOTP there, never here. AI model: {status.ai ? 'configured' : 'not configured'}.</p>
-      </>}
+        <p className="muted">Ye aapke Render server ka app password hai. Angel One PIN, password ya OTP yahan nahi dena hai.</p></form>}
+      {status.server && status.unlocked && <div className="note">
+        <b>Provider:</b> Yahoo Finance (unofficial, may be delayed or rate-limited).
+        <br />Historical daily candles can be downloaded without Angel One login. Weekly/monthly charts are calculated by the app from daily candles.
+        <br />Live tick-by-tick prices and order placement are not available through this free provider.
+      </div>}
+      {status.server && status.unlocked && <div className="row"><button onClick={() => refreshStatus()}>Refresh status</button><button onClick={() => post('api/logout')}>Lock app</button></div>}
     </section>
-    <section><h2>What you need</h2><ul className="muted">
-      <li>An Angel One account with TOTP enabled.</li>
-      <li>A SmartAPI app at smartapi.angelone.in (gives the API key). Redirect URL: <code>{location.origin}/api/angel/callback</code></li>
-      <li>A server with a <b>static public IP</b>, entered in that SmartAPI app. Angel One requires it.</li>
-      <li>SmartAPI's data access is offered by Angel One; check their current terms. This app never buys or activates anything.</li>
+    <section><h2>Important data notes</h2><ul className="muted">
+      <li>Yahoo Finance is an unofficial source; access, coverage and rate limits can change.</li>
+      <li>Prices may be delayed. Do not treat them as guaranteed real-time exchange data.</li>
+      <li>For exact historical records, use your own NSE/BSE CSV/XLSX files; imported data remains on this device.</li>
     </ul></section>
   </>;
 }
@@ -82,7 +76,7 @@ export function MarketData({ openStock }: { openStock: (d: DatasetMeta) => void 
   const list = metas.filter(d => d.symbol.includes(q.toUpperCase())).sort((a, b) => a.symbol.localeCompare(b.symbol));
   return <>
     <section><h2>Market Data</h2>
-      <p className="muted">{status.connected ? 'Angel One connected: type a stock name in chat, then press Download.' : <>For downloads and live price <a onClick={() => go('angel')}>connect Angel One</a>. Files work without any account.</>}</p>
+      <p className="muted">{status.marketData ? 'Search a stock in chat and download historical candles. Yahoo Finance data may be delayed and is not guaranteed real-time.' : <>Historical data downloads need the Render backend. CSV/XLSX import works without an account.</>}</p>
       <h3>Import CSV / XLSX / bhavcopy ZIP</h3>
       <ImportPanel files={null} />
       <p className="muted">Columns: Date, Open, High, Low, Close (Volume, Symbol optional). Select many daily files together. Duplicates are removed.</p>
