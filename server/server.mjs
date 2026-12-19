@@ -37,6 +37,8 @@ export function createApp(env = process.env) {
   if (cfg.password.length < 12) throw new Error('APP_PASSWORD must be set and at least 12 characters.');
   const key = createHash('sha256').update('ashraf|' + cfg.password + '|' + cfg.apiKey).digest();
   const configured = () => !!(cfg.apiKey && cfg.clientCode);
+  // Free, unofficial Yahoo Finance chart/search endpoints. No broker login or API key.
+  const publicData = true;
 
   // ---- app login (HttpOnly cookie) ----
   const sign = s => createHmac('sha256', key).update(s).digest('base64url');
@@ -107,6 +109,54 @@ export function createApp(env = process.env) {
     if (s.length < 2) return [];
     const rank = i => i.symbol === s ? 0 : i.symbol.startsWith(s) ? 1 : i.symbol.includes(s) || i.name.toUpperCase().includes(s) ? 2 : 9;
     return (await master()).map(i => [rank(i), i]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1].exchange.localeCompare(b[1].exchange) * -1).slice(0, 20).map(x => x[1]);
+  }
+
+  // ---- public market-data fallback (Yahoo Finance; unofficial, delayed, rate-limited) ----
+  async function publicSearch(q) {
+    const term = String(q || '').trim();
+    if (term.length < 2) return [];
+    const url = 'https://query1.finance.yahoo.com/v1/finance/search?q=' + encodeURIComponent(term) + '&quotesCount=30&newsCount=0';
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 AshrafAITradingPro/5.1' }, signal: AbortSignal.timeout(12000) });
+    if (!res.ok) throw fail(res.status === 429 ? 429 : 502, `Public market search unavailable (${res.status}). Try again later or import a CSV.`);
+    const data = await res.json();
+    const quotes = (data.quotes || []).filter(x => x.quoteType === 'EQUITY' && /\.(NS|BO)$/.test(x.symbol || ''));
+    const rank = x => {
+      const symbol = String(x.symbol).replace(/\.(NS|BO)$/, '').toUpperCase();
+      const t = term.toUpperCase();
+      return symbol === t ? 0 : symbol.startsWith(t) ? 1 : `${x.shortname || ''} ${x.longname || ''}`.toUpperCase().includes(t) ? 2 : 3;
+    };
+    return quotes.sort((a,b) => rank(a)-rank(b)).slice(0,20).map(x => ({
+      token: String(x.symbol), symbol: String(x.symbol).replace(/\.(NS|BO)$/, '').toUpperCase(),
+      name: String(x.shortname || x.longname || x.symbol), exchange: String(x.symbol).endsWith('.BO') ? 'BSE' : 'NSE'
+    }));
+  }
+
+  async function publicCandles(exchange, token, tf, from, to, signal) {
+    if (!['NSE','BSE'].includes(exchange) || !/^[A-Z0-9.^_-]{1,32}\.(NS|BO)$/.test(token) || !/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to) || from > to) throw fail(400, 'Bad market history request.');
+    if ((exchange === 'NSE' && !token.endsWith('.NS')) || (exchange === 'BSE' && !token.endsWith('.BO'))) throw fail(400, 'Exchange and symbol do not match.');
+    const intervals = { '1m':'1m', '5m':'5m', '15m':'15m', '30m':'30m', '1h':'60m', '1d':'1d' };
+    const interval = intervals[tf];
+    if (!interval) throw fail(400, 'Unsupported timeframe.');
+    const start = Math.floor(Date.parse(from + 'T00:00:00Z') / 1000);
+    const end = Math.floor((Date.parse(to + 'T00:00:00Z') + DAY) / 1000);
+    const now = Math.floor(Date.now()/1000);
+    const maxAge = interval === '1m' ? 7*DAY/1000 : ['5m','15m','30m'].includes(interval) ? 60*DAY/1000 : interval === '60m' ? 730*DAY/1000 : 5*365*DAY/1000;
+    if (now - start > maxAge) throw fail(400, `Yahoo Finance currently limits ${tf} history. Choose a shorter date range or use daily candles.`);
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(token)}?period1=${start}&period2=${end}&interval=${interval}&events=div%2Csplits`;
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 AshrafAITradingPro/5.1' }, signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]) });
+    if (!res.ok) throw fail(res.status === 429 ? 429 : 502, `Yahoo Finance history unavailable (${res.status}). Try later or import a CSV.`);
+    const payload = await res.json();
+    const result = payload.chart?.result?.[0];
+    if (payload.chart?.error || !result) throw fail(502, payload.chart?.error?.description || 'No historical data returned for this symbol.');
+    const q = result.indicators?.quote?.[0] || {}, ts = result.timestamp || [];
+    const out = [];
+    for (let i=0;i<ts.length;i++) {
+      const c = q.close?.[i];
+      if (c == null || !Number.isFinite(Number(c))) continue;
+      const ist = new Date((Number(ts[i]) + 19800) * 1000).toISOString().slice(0,16).replace('T',' ');
+      out.push([ist, Number(q.open?.[i] ?? c), Number(q.high?.[i] ?? c), Number(q.low?.[i] ?? c), Number(c), Number(q.volume?.[i] ?? 0)]);
+    }
+    return { candles: out, truncated: false, provider: 'Yahoo Finance (unofficial; delayed)' };
   }
 
   // ---- history ----
@@ -198,7 +248,7 @@ export function createApp(env = process.env) {
 
     if (path === '/api/status') {
       const u = unlocked(req), a = active();
-      return json(res, 200, { server: true, unlocked: u, ...(u ? { configured: configured(), connected: !!a, expiresAt: a?.expiresAt ?? null, client: a?.client ?? null, expired: !!session && !a, ai: !!(cfg.llmUrl && cfg.llmKey && cfg.llmModel), feed: feed.state } : {}) });
+      return json(res, 200, { server: true, unlocked: u, ...(u ? { configured: configured(), connected: !!a, marketData: publicData, provider: 'Yahoo Finance (unofficial)', expiresAt: a?.expiresAt ?? null, client: a?.client ?? null, expired: !!session && !a, ai: !!(cfg.llmUrl && cfg.llmKey && cfg.llmModel), feed: feed.state } : {}) });
     }
     if (path === '/api/unlock' && req.method === 'POST') {
       fails = fails.filter(t => Date.now() - t < 900000);
@@ -237,12 +287,12 @@ export function createApp(env = process.env) {
       await drop();
       return json(res, 200, { ok: true, remote });
     }
-    if (path === '/api/instruments') return json(res, 200, { items: await search(url.searchParams.get('q') || '') });
+    if (path === '/api/instruments') return json(res, 200, { items: active() ? await search(url.searchParams.get('q') || '') : await publicSearch(url.searchParams.get('q') || '') });
     if (path === '/api/candles') {
       const abort = new AbortController();
       res.on('close', () => { if (!res.writableEnded) abort.abort(); });
       const g = k => url.searchParams.get(k) || '';
-      return json(res, 200, await candles(g('exchange'), g('token'), g('tf'), g('from'), g('to'), abort.signal));
+      return json(res, 200, active() ? await candles(g('exchange'), g('token'), g('tf'), g('from'), g('to'), abort.signal) : await publicCandles(g('exchange'), g('token'), g('tf'), g('from'), g('to'), abort.signal));
     }
     if (path === '/api/stream') {
       const exchange = url.searchParams.get('exchange'), token = url.searchParams.get('token');
