@@ -3,7 +3,7 @@ import type { Candle, Exchange, Timeframe } from '../types';
 import { nowIST, yearsBefore, toUTC, isoDate, dayMs } from '../core/time';
 import { ohlcOk } from './validate';
 
-export interface Status { server: boolean; unlocked?: boolean; configured?: boolean; connected?: boolean; expiresAt?: number|null; client?: string|null; expired?: boolean; ai?: boolean }
+export interface Status { server: boolean; unlocked?: boolean; configured?: boolean; connected?: boolean; marketData?: boolean; provider?: string; expiresAt?: number|null; client?: string|null; expired?: boolean; ai?: boolean }
 export interface Instrument { token: string; symbol: string; name: string; exchange: Exchange }
 export interface Tick { ltp: number; time: number; open?: number; high?: number; low?: number; prevClose?: number; volume?: number }
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
