@@ -1,0 +1,8 @@
+node_modules
+dist-test
+.env
+server/.env
+.session.enc
+server/.session.enc
+*.backup.json
+ashraf-backup*.json
