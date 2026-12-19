@@ -2,7 +2,7 @@
 import { Msg, Query, DatasetMeta, TF_LABEL } from '../types';
 import { parseQuery } from '../nlp/parser';
 import { shortPattern } from '../nlp/describe';
-import { findSymbol } from '../data/symbols';
+import { findSymbols } from '../data/symbols';
 import { canDerive } from '../core/aggregate';
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -26,8 +26,20 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   if (HELP.test(t)) return make(context, { kind: 'help' });
   if (RUN.test(t)) return has && context.symbol ? make(context, { kind: 'result', query: context }) : make(context, { kind: 'text', text: has ? 'Kis stock par scan karun? Stock ka naam likhiye.' : 'Pehle pattern batayiye, jaise "3 red candles ke baad green candle".' });
 
-  const sym = findSymbol(t, known);
-  const bare = sym && t.toLowerCase().replace(/\b(nse|bse|stock|share|chart|price|ka|ki|dikhao|show)\b/g, '').trim() === sym.match;
+  const hits = findSymbols(t, known);
+  const cleaned = t.toLowerCase().replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ka|ki|ke|dikhao|show|all|sab|sara|sare|saare|limited|ltd)\b/g, '').replace(/\s+/g, ' ').trim();
+
+  // Multiple shares matched (e.g. "Adani")
+  if (hits.length > 1 && cleaned === hits[0].match) {
+    const list = hits.map(h => h.symbol).join(', ');
+    return make(context, {
+      kind: 'text',
+      text: `${hits.length} shares mile:\n${list}\n\nInme se kisi ek ka naam/symbol likho (jaise ${hits[0].symbol}).`
+    });
+  }
+
+  const sym = hits[0] ?? null;
+  const bare = sym && cleaned === sym.match;
   const ticker = /^[A-Z][A-Z0-9&-]{1,19}$/.test(t) && !RUN.test(t);
   if (bare || ticker) {
     const q = onStock(context, bare ? sym!.symbol : t.replace(/-EQ$/, ''), sym?.exchange ?? context.exchange, metas);
