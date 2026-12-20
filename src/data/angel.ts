@@ -40,12 +40,39 @@ export function downloadRange(years: number|null, have: { first: string; last: s
   if (have && years && have.first.slice(0, 10) <= isoDate(toUTC(want) + 7 * dayMs)) return [isoDate(toUTC(have.last.slice(0, 10)) - dayMs), today];
   return [want, today];
 }
-const running = new Map<string, Promise<{ candles: Candle[]; truncated: boolean }>>();
+const CACHE_PREFIX = 'ashraf_c_';
+const CACHE_TTL = 6 * 60 * 60 * 1000; // 6 hours for historical daily/weekly/monthly data
+type CandleResult = { candles: Candle[]; truncated: boolean };
+function readCache(key: string): CandleResult | null {
+  try {
+    const raw = localStorage.getItem(CACHE_PREFIX + key);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as { ts: number; data: CandleResult };
+    if (!saved || Date.now() - saved.ts > CACHE_TTL) { localStorage.removeItem(CACHE_PREFIX + key); return null; }
+    return saved.data;
+  } catch { return null; }
+}
+function writeCache(key: string, data: CandleResult) {
+  try { localStorage.setItem(CACHE_PREFIX + key, JSON.stringify({ ts: Date.now(), data })); }
+  catch { /* ignore storage quota or private-mode errors */ }
+}
+const running = new Map<string, Promise<CandleResult>>();
 export function fetchCandles(ins: Instrument, tf: Timeframe, from: string, to: string, signal?: AbortSignal) {
   const url = `api/candles?exchange=${ins.exchange}&token=${ins.token}&tf=${tf}&from=${from}&to=${to}`;
+  const cacheable = tf === '1d' || tf === '1w' || tf === '1M';
+  if (cacheable) {
+    const cached = readCache(url);
+    if (cached && cached.candles.length) return Promise.resolve(cached);
+  }
   let p = running.get(url); // identical requests share one call
   if (!p) {
-    p = api<{ candles: unknown[][]; truncated: boolean }>(url, { signal }).then(r => ({ candles: toCandles(r.candles), truncated: r.truncated })).finally(() => running.delete(url));
+    p = api<{ candles: unknown[][]; truncated: boolean }>(url, { signal })
+      .then(r => {
+        const res: CandleResult = { candles: toCandles(r.candles), truncated: r.truncated };
+        if (cacheable && res.candles.length) writeCache(url, res);
+        return res;
+      })
+      .finally(() => running.delete(url));
     running.set(url, p);
   }
   return p;
