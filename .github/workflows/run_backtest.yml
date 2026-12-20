@@ -1,0 +1,65 @@
+name: Run Supertrend Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      timeframe:
+        description: 'Timeframe (e.g. 5m, 15m, 1d, 1wk, 1mo)'
+        required: true
+        default: '1mo'
+      period:
+        description: 'Period (e.g. 60d, 5y)'
+        required: true
+        default: '5y'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install pandas numpy
+
+      - name: Download Supertrend artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          ARTIFACT_NAME="supertrend-${{ inputs.timeframe }}-${{ inputs.period }}"
+          gh run list --workflow=run_supertrend.yml --status=success --limit 20 --json databaseId -q '.[].databaseId' | while read RUN_ID; do
+            if gh run download "$RUN_ID" -n "$ARTIFACT_NAME" -D data 2>/dev/null; then
+              echo "Downloaded $ARTIFACT_NAME from run $RUN_ID"
+              break
+            fi
+          done
+          ls -lh data
+
+      - name: Run backtest engine
+        run: |
+          CSV_FILE=$(find data -name "*_supertrend.csv" | head -n 1)
+          if [ -z "$CSV_FILE" ]; then
+            echo "ERROR: Supertrend CSV file not found!"
+            exit 1
+          fi
+          echo "Running backtest on: $CSV_FILE"
+          python backtest_engine.py "$CSV_FILE"
+
+      - name: Upload backtest results
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-${{ inputs.timeframe }}-${{ inputs.period }}
+          path: |
+            backtest_trades.csv
+            backtest_summary.csv
