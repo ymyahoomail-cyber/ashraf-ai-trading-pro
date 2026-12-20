@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
@@ -15,8 +15,8 @@ const csp = `default-src 'self'; script-src 'self' 'sha256-${createHash('sha256'
 // Modules the first screen needs are preloaded so they download in parallel.
 const preload = app.metafile.outputs['dist/' + main].imports.filter(i => i.kind === 'import-statement').map(i => `<link rel="modulepreload" href="${i.path.replace('dist/', '')}">`).join('');
 writeFileSync('dist/index.html', `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="theme-color" content="#0a0f18"><title>Ashraf AI Trading Pro</title><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon-192.png"><script>${boot}</script><style>${css}</style>${preload}</head><body><div id="root"></div><script type="module" src="${main}"></script></body></html>`);
-for (const f of readdirSync('public')) if (f !== 'sw.js') copyFileSync('public/' + f, 'dist/' + f);
-const files = readdirSync('dist').sort();
+for (const f of readdirSync('public')) if (f !== 'sw.js') cpSync('public/' + f, 'dist/' + f, { recursive: true });
+const files = readdirSync('dist').filter(f => statSync('dist/' + f).isFile()).sort();
 const version = createHash('sha256').update(files.map(f => f + readFileSync('dist/' + f)).join('')).digest('hex').slice(0, 10);
 writeFileSync('dist/sw.js', readFileSync('public/sw.js', 'utf8').replace('__VERSION__', version).replace('__FILES__', JSON.stringify(['./', ...files])));
 let total = 0;
