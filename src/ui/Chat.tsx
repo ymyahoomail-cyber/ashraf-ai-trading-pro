@@ -47,7 +47,8 @@ interface Actions { update: (id: string, p: Partial<Msg>) => void; setContext: (
 export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => void }) {
   const { metas } = useApp();
   const [text, setText] = useState(''), [thinking, setThinking] = useState(false), [shown, setShown] = useState(30), [sent, setSent] = useState(0);
-  const list = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null);
+  const [listening, setListening] = useState(false);
+  const list = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), recRef = useRef<any>(null);
   const latest = useRef(chat); latest.current = chat;
   const save = (c: ChatT) => { latest.current = c; onChange(c); };
   const act = useRef<Actions>(null!);
@@ -57,6 +58,9 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
     reply: m => { save({ ...latest.current, updatedAt: Date.now(), context: m.query ?? latest.current.context, hasRun: latest.current.hasRun || m.kind === 'result', messages: [...latest.current.messages, { id: uid(), role: 'ai', ...m }] }); setSent(n => n + 1); },
     context: () => latest.current.context,
   };
+
+  useEffect(() => () => { try { recRef.current?.stop(); } catch { /* ignore */ } }, []);
+
   // Bring the newest exchange to the top of the view, so a long answer is read from its beginning.
   useLayoutEffect(() => {
     const el = list.current; if (!el) return;
@@ -83,6 +87,24 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
     setText(''); if (input.current) input.current.style.height = '';
     push(t, () => respond(t, latest.current.context, latest.current.hasRun, metas));
   }
+  function toggleVoice() {
+    if (listening) { try { recRef.current?.stop(); } catch { /* ignore */ } setListening(false); return; }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) { alert('Is browser me voice input supported nahi hai.'); return; }
+    const rec = new SR();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onstart = () => setListening(true);
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    rec.onresult = (e: any) => {
+      const said = e.results?.[0]?.[0]?.transcript?.trim() ?? '';
+      if (said) setText(prev => (prev ? prev + ' ' : '') + said);
+    };
+    recRef.current = rec;
+    try { rec.start(); } catch { setListening(false); }
+  }
   function attach(files: FileList|null) {
     if (!files?.length) return;
     const all = [...files];
@@ -108,9 +130,14 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
         {(c.symbol || c.pattern) && <div className="context">{c.symbol && <span>{c.symbol} · {c.exchange}</span>}<span>{c.timeframe}</span>{c.years && <span>{c.years}y</span>}{c.pattern && <span>pattern set</span>}</div>}
         <div className="inputbar">
           <label className="icon attach" aria-label="Attach CSV or Excel">＋<input id="attach" type="file" multiple accept=".csv,.txt,.xlsx,.zip" onChange={e => { attach(e.target.files); e.target.value = ''; }} /></label>
-          <textarea id="q" ref={input} rows={1} value={text} placeholder="Stock ya sawaal likhiye…" aria-label="Message"
+          <textarea id="q" ref={input} rows={1} value={text} placeholder={listening ? 'Sun raha hoon…' : 'Ask Ashraf Trading'} aria-label="Message"
             onChange={e => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 130) + 'px'; }}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+          <button type="button" className={'icon mic' + (listening ? ' live' : '')} aria-label={listening ? 'Stop voice input' : 'Voice input'} onClick={toggleVoice}>
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v3M8 21h8" />
+            </svg>
+          </button>
           <button id="send" className={'icon send' + (text.trim() ? ' ready' : '')} aria-label="Send" onClick={() => send()} disabled={!text.trim()}>
             <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
         </div>
