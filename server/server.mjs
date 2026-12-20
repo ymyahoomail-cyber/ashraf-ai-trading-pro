@@ -178,19 +178,18 @@ export function createApp(env = process.env) {
       requests++;
       let first = null;
       for (const r of data) { const t = String(r[0]); first ??= t; rows.set(t, r.slice(0, 6)); }
-      // Some accounts get at most 500 rows per call: keep asking for the older remainder.
       if (data.length >= 500 && first && Date.parse(first.slice(0, 10) + 'T00:00:00Z') > a + 5 * DAY) {
         const prevEnd = Date.parse(first.slice(0, 16) + ':00Z') - 60000;
         end = Date.parse(first.slice(0, 10) + 'T00:00:00Z'); until = fmt(prevEnd); continue;
       }
       empty = data.length ? 0 : empty + 1;
-      if (empty >= 2) break; // nothing older is available
+      if (empty >= 2) break;
       end = a - DAY; until = fmt(end + (15 * 60 + 30) * 60000);
     }
     return { candles: [...rows.keys()].sort().map(k => rows.get(k)), truncated: requests >= 120 };
   }
 
-  // ---- live feed: one upstream socket shared by all browser tabs, relayed as Server-Sent Events ----
+  // ---- live feed ----
   const feed = {
     ws: null, clients: new Set(), ping: null, retry: null, delay: 1000, lastPong: 0, state: 'idle',
     send(c, event, data) { c.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); },
@@ -262,7 +261,6 @@ export function createApp(env = process.env) {
       setCookie(res, `${exp}.${sign(exp)}`, 30 * 86400);
       return json(res, 200, { ok: true });
     }
-    // Angel One sends the browser here after login on Angel One's own page.
     if (path === '/api/angel/callback') {
       const jwt = url.searchParams.get('auth_token'), feedToken = url.searchParams.get('feed_token');
       if (!unlocked(req) || Date.now() > pendingUntil) return redirect(res, '/#angel=not-started');
@@ -309,23 +307,56 @@ export function createApp(env = process.env) {
       res.on('close', () => { clearInterval(keep); feed.remove(client); });
       return;
     }
-    // Optional AI (any OpenAI-compatible provider). It only words explanations / proposes rules; it never calculates.
     if (path === '/api/ai' && req.method === 'POST') {
       if (!(cfg.llmUrl && cfg.llmKey && cfg.llmModel)) throw fail(503, 'No AI model is configured on the server.');
       const { system, user } = await body(req);
       const abort = new AbortController();
-      res.on('close', () => abort.abort());
-      const up = await fetch(cfg.llmUrl + '/chat/completions', { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.llmKey },
-        body: JSON.stringify({ model: cfg.llmModel, stream: true, temperature: 0.2, max_tokens: 700, messages: [{ role: 'system', content: String(system).slice(0, 6000) }, { role: 'user', content: String(user).slice(0, 12000) }] }) });
+      const timer = setTimeout(() => abort.abort(), 45000);
+      res.on('close', () => { clearTimeout(timer); abort.abort(); });
+      let up;
+      try {
+        up = await fetch(cfg.llmUrl + '/chat/completions', {
+          method: 'POST',
+          signal: abort.signal,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.llmKey },
+          body: JSON.stringify({
+            model: cfg.llmModel,
+            stream: true,
+            temperature: 0.2,
+            max_tokens: 700,
+            messages: [
+              { role: 'system', content: String(system).slice(0, 6000) },
+              { role: 'user', content: String(user).slice(0, 12000) },
+            ],
+          }),
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        console.error('AI fetch error:', e?.message || e);
+        throw fail(502, `AI upstream unreachable: ${e?.message || 'timeout'}`);
+      }
       if (!up.ok || !up.body) {
+        clearTimeout(timer);
         const errTxt = await up.text().catch(() => '');
+        console.error('AI provider error:', up.status, errTxt.slice(0, 300));
         throw fail(502, `AI provider error ${up.status}: ${errTxt.slice(0, 300)}`);
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-      for await (const chunk of up.body) res.write(chunk);
+      const reader = up.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) res.write(value);
+        }
+      } catch (e) {
+        console.error('AI stream error:', e?.message || e);
+      } finally {
+        clearTimeout(timer);
+        reader.releaseLock();
+      }
       return res.end();
     }
-    // Multi-stock daily screener (cached for 10 min to avoid Yahoo rate limits).
     if (path === '/api/screen') {
       const WATCHLIST = [
         'RELIANCE','TCS','INFY','WIPRO','SBIN','HDFCBANK','ICICIBANK','AXISBANK','KOTAKBANK','INDUSINDBK',
