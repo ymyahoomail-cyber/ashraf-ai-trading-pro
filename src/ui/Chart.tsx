@@ -44,13 +44,64 @@ function calcSupertrend(candles: Candle[], period = 10, mult = 3) {
   return { line, dir };
 }
 
-export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: Candle[]; markers: Marker[]; show: Overlays; focus: { index: number; n: number }|null; ltp?: number; theme: string }) {
+function TradingViewWidget({ symbol, theme }: { symbol?: string; theme: string }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const tvTheme = theme === 'light' ? 'light' : 'dark';
+  const tvSymbol = symbol
+    ? (symbol.includes(':') ? symbol : `NSE:${symbol.replace(/\.NS$/i, '').toUpperCase()}`)
+    : 'NSE:NIFTY';
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.innerHTML = '';
+    const widgetDiv = document.createElement('div');
+    widgetDiv.className = 'tradingview-widget-container__widget';
+    widgetDiv.style.height = '100%';
+    widgetDiv.style.width = '100%';
+    el.appendChild(widgetDiv);
+
+    const script = document.createElement('script');
+    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+    script.type = 'text/javascript';
+    script.async = true;
+    script.innerHTML = JSON.stringify({
+      autosize: true,
+      symbol: tvSymbol,
+      interval: 'D',
+      timezone: 'Asia/Kolkata',
+      theme: tvTheme,
+      style: '1',
+      locale: 'en',
+      allow_symbol_change: true,
+      withdateranges: true,
+      hide_side_toolbar: false,
+      save_image: true,
+      calendar: false,
+      studies: ['STD;Supertrend'],
+      support_host: 'https://www.tradingview.com'
+    });
+    el.appendChild(script);
+    return () => { el.innerHTML = ''; };
+  }, [tvSymbol, tvTheme]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="tradingview-widget-container"
+      style={{ width: '100%', height: '100%', minHeight: 420 }}
+    />
+  );
+}
+
+export function Chart({ candles, markers, show, focus, ltp, theme, symbol }: { candles: Candle[]; markers: Marker[]; show: Overlays; focus: { index: number; n: number }|null; ltp?: number; theme: string; symbol?: string }) {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
   const [view, setView] = useState({ count: 80, end: candles.length });
   const [cross, setCross] = useState<{ i: number; y: number }|null>(null);
   const [size, setSize] = useState({ w: 360, h: 320 });
   const [full, setFull] = useState(false);
   const [stOn, setStOn] = useState(true);
+  const [mode, setMode] = useState<'app' | 'tv'>('app');
   const ind = useMemo(() => {
     const close = candles.map(c => c.c);
     return { sma: sma(close, 20), ema: ema(close, 50), bb: bollinger(close), rsi: rsi(close), macd: macd(close), st: calcSupertrend(candles, 10, 3) };
@@ -58,9 +109,10 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
   useEffect(() => { setView(v => ({ count: Math.min(v.count, Math.max(20, candles.length)), end: candles.length })); setCross(null); }, [candles]);
   useEffect(() => { if (focus) { setView(v => ({ count: v.count, end: Math.min(candles.length, Math.max(v.count, focus.index + Math.floor(v.count / 2))) })); setCross({ i: focus.index, y: -1 }); } }, [focus]);
   useEffect(() => {
-    const ro = new ResizeObserver(() => { const r = wrap.current!.getBoundingClientRect(); setSize({ w: r.width, h: r.height }); });
-    ro.observe(wrap.current!); return () => ro.disconnect();
-  }, []);
+    if (mode !== 'app' || !wrap.current) return;
+    const ro = new ResizeObserver(() => { if (wrap.current) { const r = wrap.current.getBoundingClientRect(); setSize({ w: r.width, h: r.height }); } });
+    ro.observe(wrap.current); return () => ro.disconnect();
+  }, [mode]);
   const clamp = (count: number, end: number) => {
     count = Math.max(15, Math.min(count, Math.max(15, candles.length), 1000));
     return { count, end: Math.max(Math.min(count, candles.length), Math.min(end, candles.length)) };
@@ -72,6 +124,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
   const showSt = show.st ?? stOn;
 
   useEffect(() => {
+    if (mode !== 'app' || !canvas.current) return;
     const frame = requestAnimationFrame(() => {
     const COL = readColors();
     const cv = canvas.current!, dpr = window.devicePixelRatio || 1, { w, h } = size;
@@ -155,7 +208,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
     }
     });
     return () => cancelAnimationFrame(frame);
-  }, [candles, markers, show, showSt, view, cross, size, ind, ltp, theme]);
+  }, [mode, candles, markers, show, showSt, view, cross, size, ind, ltp, theme]);
 
   // Touch: drag = scroll, pinch = zoom, tap or long-press = crosshair.
   const pts = useRef(new Map<number, { x: number; y: number }>());
@@ -190,20 +243,37 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
   const prev = candles[(cross && cross.i < candles.length ? cross.i : candles.length - 1) - 1];
   return (
     <div className={full ? 'chartbox full' : 'chartbox'}>
-      <div className="ohlc">
-        {sel && <><b>{sel.t}{sel.provisional ? ' (incomplete)' : ''}</b><span>O {fmt(sel.o)}</span><span>H {fmt(sel.h)}</span><span>L {fmt(sel.l)}</span><span>C {fmt(sel.c)}</span><span>V {volText(sel.v)}</span>
-          {prev && <span className={sel.c >= prev.c ? 'up' : 'down'}>{((sel.c / prev.c - 1) * 100).toFixed(2)}%</span>}</>}
-      </div>
-      <div className="canvaswrap" ref={wrap}>
-        <canvas ref={canvas} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
-          onWheel={e => setView(clamp(view.count * (e.deltaY > 0 ? 1.15 : 0.87), view.end))} />
-      </div>
+      {mode === 'app' ? (
+        <>
+          <div className="ohlc">
+            {sel && <><b>{sel.t}{sel.provisional ? ' (incomplete)' : ''}</b><span>O {fmt(sel.o)}</span><span>H {fmt(sel.h)}</span><span>L {fmt(sel.l)}</span><span>C {fmt(sel.c)}</span><span>V {volText(sel.v)}</span>
+              {prev && <span className={sel.c >= prev.c ? 'up' : 'down'}>{((sel.c / prev.c - 1) * 100).toFixed(2)}%</span>}</>}
+          </div>
+          <div className="canvaswrap" ref={wrap}>
+            <canvas ref={canvas} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+              onWheel={e => setView(clamp(view.count * (e.deltaY > 0 ? 1.15 : 0.87), view.end))} />
+          </div>
+        </>
+      ) : (
+        <div className="canvaswrap" style={{ minHeight: full ? '82vh' : 420 }}>
+          <TradingViewWidget symbol={symbol} theme={theme} />
+        </div>
+      )}
       <div className="chartbtns">
-        <button className={showSt ? 'on' : ''} onClick={() => setStOn(!stOn)}>ST (10,3)</button>
-        <button onClick={() => setView(clamp(view.count * 0.7, view.end))}>＋ Zoom</button>
-        <button onClick={() => setView(clamp(view.count * 1.4, view.end))}>－ Zoom</button>
-        <button onClick={() => setView(clamp(view.count, view.end - view.count * 0.8))}>◀</button>
-        <button onClick={() => setView(clamp(view.count, view.end + view.count * 0.8))}>▶</button>
+        <button className={mode === 'app' ? 'on' : ''} onClick={() => setMode('app')}>App Chart</button>
+        <button className={mode === 'tv' ? 'on' : ''} onClick={() => setMode('tv')}>TradingView</button>
+        {mode === 'app' && (
+          <>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, padding: '2px 6px', border: '1px solid var(--line)', borderRadius: 6, cursor: 'pointer' }}>
+              <input type="checkbox" checked={showSt} onChange={() => setStOn(!stOn)} />
+              ST (10,3)
+            </label>
+            <button onClick={() => setView(clamp(view.count * 0.7, view.end))}>＋ Zoom</button>
+            <button onClick={() => setView(clamp(view.count * 1.4, view.end))}>－ Zoom</button>
+            <button onClick={() => setView(clamp(view.count, view.end - view.count * 0.8))}>◀</button>
+            <button onClick={() => setView(clamp(view.count, view.end + view.count * 0.8))}>▶</button>
+          </>
+        )}
         <button onClick={() => { setFull(!full); full ? document.exitFullscreen?.().catch(() => {}) : document.documentElement.requestFullscreen?.().catch(() => {}); }}>{full ? '✕ Exit' : '⛶ Full'}</button>
       </div>
     </div>
