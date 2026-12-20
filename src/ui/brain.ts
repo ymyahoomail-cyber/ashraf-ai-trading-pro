@@ -11,6 +11,7 @@ export interface Reply { context: Query; message: Msg }
 const HELP = /^(hi|hello|hey|namaste|help|madad|kya kar sakte ho|what can you do|नमस्ते|मदद)[\s?!.]*$/i;
 const RUN = /^(haan|han|ha|yes|ok|okay|run|run scan|scan|scan karo|chalao|chalu karo|हाँ|हां)[\s!.]*$/i;
 const SHOW = /\b(chart|price|bhav|quote|ohlc|ohlcv|history|data)\b|चार्ट|भाव/i;
+const MULTI_SCREENER = /\b(kis\s+stock|kaun\s*sa\s+stock|kaunse\s+stock|which\s+stock|screener|screen|aaj|today|gainer|loser|girawat|uchhal|break\s*out|break\s*down)\b|किस\s*स्टॉक|कौन\s*सा\s*स्टॉक|आज|ब्रेकआउट|गिरावट|उछाल/i;
 const HAS_PATTERN_WORDS = /\b(candle|candles|red|green|lal|hari|doji|hammer|shooting|engulf\w*|pattern|scan|inside|outside|pinbar|marubozu|setup|kitni|kitne|count|ginti|bani|bana|kya hua)\b|कैंडल|लाल|हरी|पैटर्न|डोजी|हैमर|शूटिंग|कितनी|कितने|बनी|बना/i;
 const MAX_HISTORY = /\b(max|maximum|all\s*time|life\s*time|lifetime|poor[aei]\s*life|pur[aei]\s*life|life|all\s*history|poor[aei]\s*history|pur[aei]\s*history)\b|पूरे\s*लाइफ|पूरी\s*लाइफ|लाइफ\s*टाइम|पूरी\s*हिस्ट्री/i;
 
@@ -56,6 +57,7 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   const wantsPattern = HAS_PATTERN_WORDS.test(t);
 
   if (HELP.test(t)) return make(context, { kind: 'help' });
+  if (MULTI_SCREENER.test(t)) return make(context, { kind: 'text', askAI: t });
   if (RUN.test(t)) return has && context.symbol
     ? make(context, { kind: 'result', query: context })
     : make(context, { kind: 'text', text: has ? 'Kis stock par scan karun? Stock ka naam likhiye.' : 'Pehle pattern batayiye, jaise "3 red candles ke baad green candle".' });
