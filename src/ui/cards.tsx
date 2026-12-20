@@ -156,7 +156,7 @@ export function RulesCard({ msg, update, setContext, reply }: CardProps) {
 
 /** Real AI Assistant: supports both multi-stock screening (/api/screen) and exact single-stock candle stats. */
 function isScreenerQuery(q: string): boolean {
-  return /\b(kis\s+stock|kaun\s*sa\s+stock|kaunse\s+stock|which\s+stock|stocks?|screener|screen|aaj|today|break\s*out|break\s*down|gainer|loser|girawat|uchhal)\b|किस\s*स्टॉक|कौन\s*सा\s*स्टॉक|आज|ब्रेकआउट|गिरावट|उछाल/i.test(q);
+  return /\b(kis\s+stock|kaun\s*sa\s+stock|kaunse\s+stock|which\s+stock|stocks?|screener|screen|aaj|today|break\s*out|break\s*down|gainer|loser|girawat|uchhal|hammer|doji|shooting\s*star|marubozu|candle|pattern|high|low|nifty|sensex|top|bottom)\b|%|किस\s*स्टॉक|कौन\s*सा\s*स्टॉक|आज|ब्रेकआउट|गिरावट|उछाल/i.test(q);
 }
 
 function buildCandleStats(candles: Candle[], question: string) {
@@ -236,18 +236,18 @@ export function AskAI({ text, query }: { text: string; query: Query; reply?: Car
   const abort = useRef<AbortController|null>(null);
   const meta = query.symbol ? pick(metas, query) : null;
 
-  async function ask() {
+  async function ask(refresh = false) {
     setBusy(true); setErr(''); setAnswer('');
     abort.current?.abort();
     abort.current = new AbortController();
     try {
-      const wantScreen = isScreenerQuery(text);
+      const wantScreen = isScreenerQuery(text) || !meta;
       let system = 'You are Ashraf AI Trading Assistant. Answer in clear, concise Hinglish/English using ONLY the exact numbers in the JSON data provided. Never invent or guess numbers. No buy/sell advice.';
       let dataContext: any = null;
 
       if (wantScreen) {
         setMode('screen');
-        const r = await fetch('/api/screen', { signal: abort.current.signal });
+        const r = await fetch(`/api/screen${refresh ? '?refresh=1' : ''}`, { signal: abort.current.signal });
         if (!r.ok) throw new Error(`Screener failed (${r.status})`);
         const s = await r.json();
         dataContext = { screenerUpdatedAt: s.updatedAt, totalScanned: s.count, stocks: s.items };
@@ -261,7 +261,7 @@ export function AskAI({ text, query }: { text: string; query: Query; reply?: Car
         }
       } else {
         setMode('none');
-        dataContext = { note: 'No local stock candle data loaded yet. Ask them to open a stock chart first, or ask a market screener question starting with "aaj kis stock mein...".' };
+        dataContext = { note: 'No local stock candle data loaded yet.' };
       }
 
       const userPrompt = `User question: ${text}\n\nComputed market data:\n${JSON.stringify(dataContext)}`;
@@ -273,9 +273,9 @@ export function AskAI({ text, query }: { text: string; query: Query; reply?: Car
   }
 
   useEffect(() => {
-    if (status.ai) ask();
+    if (status.ai) ask(false);
     return () => abort.current?.abort();
-  }, [text]);
+  }, [text, status.ai]);
 
   if (!status.ai) return null;
   return <div style={{ marginTop: 8 }}>
@@ -283,7 +283,8 @@ export function AskAI({ text, query }: { text: string; query: Query; reply?: Car
     {answer && <div className="note pre">{answer}<div className="muted" style={{ marginTop: 6 }}>{mode === 'screen' ? 'Based on daily multi-stock screener (/api/screen)' : mode === 'stock' ? `Based on ${query.symbol} (${query.timeframe}) stored data` : 'No local data loaded yet'}</div></div>}
     {err && <div className="note bad">{err}</div>}
     {!busy && <div className="row" style={{ marginTop: 6 }}>
-      <button onClick={ask}>↻ Ask again</button>
+      <button onClick={() => ask(false)}>↻ Ask again</button>
+      <button onClick={() => ask(true)}>⟳ Refresh scan</button>
     </div>}
   </div>;
 }
