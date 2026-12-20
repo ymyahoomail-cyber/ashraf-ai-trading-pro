@@ -21,9 +21,8 @@ export function Chart({ show, theme, symbol }: {
 
   const showSt = show.st ?? stOn;
   const tvTheme = theme === 'light' ? 'light' : 'dark';
-  const tvSymbol = symbol
-    ? (symbol.includes(':') ? symbol : `NSE:${symbol.replace(/\.NS$/i, '').toUpperCase()}`)
-    : 'NSE:RELIANCE';
+  const clean = symbol ? symbol.replace(/\.NS$/i, '').replace(/^NSE:/i, '').toUpperCase() : 'RELIANCE';
+  const tvSymbol = clean.includes(':') ? clean : `BSE:${clean}`;
 
   const params = new URLSearchParams({
     symbol: tvSymbol,
