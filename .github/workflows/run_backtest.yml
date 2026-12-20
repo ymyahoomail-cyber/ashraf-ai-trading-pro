@@ -11,14 +11,34 @@ on:
         description: 'Period (e.g. 60d, 5y)'
         required: true
         default: '5y'
+  schedule:
+    - cron: '30 11 * * 1-5' # Mon-Fri 5:00 PM IST
 
 permissions:
   contents: read
   actions: read
 
 jobs:
-  backtest:
+  setup:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo 'matrix=[{"tf":"${{ inputs.timeframe }}","period":"${{ inputs.period }}"}]' >> $GITHUB_OUTPUT
+          else
+            echo 'matrix=[{"tf":"5m","period":"60d"},{"tf":"15m","period":"60d"},{"tf":"1d","period":"5y"},{"tf":"1wk","period":"5y"},{"tf":"1mo","period":"5y"}]' >> $GITHUB_OUTPUT
+          fi
+
+  backtest:
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.setup.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -37,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p data
-          ARTIFACT_NAME="supertrend-${{ inputs.timeframe }}-${{ inputs.period }}"
+          ARTIFACT_NAME="supertrend-${{ matrix.tf }}-${{ matrix.period }}"
           gh run list --workflow=run_supertrend.yml --status=success --limit 20 --json databaseId -q '.[].databaseId' | while read RUN_ID; do
             if gh run download "$RUN_ID" -n "$ARTIFACT_NAME" -D data 2>/dev/null; then
               echo "Downloaded $ARTIFACT_NAME from run $RUN_ID"
@@ -59,7 +79,7 @@ jobs:
       - name: Upload backtest results
         uses: actions/upload-artifact@v4
         with:
-          name: backtest-${{ inputs.timeframe }}-${{ inputs.period }}
+          name: backtest-${{ matrix.tf }}-${{ matrix.period }}
           path: |
             backtest_trades.csv
             backtest_summary.csv
