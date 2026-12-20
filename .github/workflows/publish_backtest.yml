@@ -2,6 +2,8 @@ name: Publish Backtest Data
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 13 * * 1-5' # Mon-Fri 6:30 PM IST
 
 permissions:
   contents: write
