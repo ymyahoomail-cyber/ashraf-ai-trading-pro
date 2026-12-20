@@ -6,6 +6,8 @@ export interface Parsed { query: Query; assumptions: string[]; questions: string
 const HINDI: [RegExp, string][] = [
   [/डाउन\s?ट्रेंड|गिरावट/g,' downtrend '], [/अप\s?ट्रेंड|तेजी|तेज़ी/g,' uptrend '], [/लगातार/g,' consecutive '],
   [/हरी|हरा|हरे|ग्रीन/g,' green '], [/लाल|रेड/g,' red '], [/कैंडल्स|कैंडलों|कैंडल|मोमबत्ती|मोमबत्तियां|मोमबत्तियों/g,' candle '],
+  [/हैमर/g,' hammer '], [/शूटिंग\s?स्टार/g,' shooting star '], [/डोजी/g,' doji '],
+  [/आस\s?पास|के\s?पास|लगभग|करीब/g,' near '], [/रुपये|रुपए|पॉइंट्स|पॉइंट|₹/g,' '],
   [/साप्ताहिक|वीकली/g,' weekly '], [/मासिक|मंथली/g,' monthly '], [/दैनिक|डेली/g,' daily '], [/सालों|साल|वर्षों|वर्ष/g,' years '],
   [/अगली|अगला|अगले|नेक्स्ट/g,' next '], [/पहली|पहला|पहले/g,' first '], [/हाई|उच्च/g,' high '], [/लो(?![ग])|निम्न/g,' low '],
   [/ब्रेक|तोड़े|तोड़ा|तोड़ती|तोड़/g,' break '], [/के ऊपर/g,' ke upar '], [/के नीचे/g,' ke niche '], [/बंद|क्लोज/g,' close '], [/के बाद/g,' ke baad '],
@@ -20,6 +22,7 @@ export function normalize(q: string): string {
   s = s.split(/(\s+)/).map(w => WORDS[w] ?? w).join('');
   return s.replace(/['’]s\b/g, ' ka').replace(/\b(hari|haari)\b/g, 'green').replace(/\blaal\b/g, 'red')
     .replace(/\b(bullish) candles?\b/g, 'green candle').replace(/\b(bearish) candles?\b/g, 'red candle')
+    .replace(/\b(aas\s?paas|aas\s?pas|ke\s?paas|ke\s?pas|around|approx|approximately|lagbhag|kareeb)\b/g, 'near')
     .replace(/\bcandlestick|\bkendal\b|\bcandel\b/g, 'candle').replace(/\blagataa?r\b|\bcontinuous(ly)?\b|\bstraight\b|\bin a row\b/g, 'consecutive')
     .replace(/[,;?।!]/g, ' . ').replace(/\s+/g, ' ').trim();
 }
@@ -200,6 +203,17 @@ export function parseQuery(text: string, prev: Query, knownSymbols: string[] = [
   const y = s.match(/(\d+) ?(?:years?|yrs?|saal|sal)\b/);
   if (y) { q.years = +y[1]; changes.push(`Range: last ${q.years} year(s)`); s = s.replace(y[0], ' '); }
   else if (/\b(max|maximum|all|poori|puri) (available )?(history|data)\b/.test(s)) { q.years = null; changes.push('Range: maximum available'); }
+
+  // Price proximity: "near 50" / "50 near" / "50 ke aaspaas" / "100 ke paas"
+  const priceNear = s.match(/\bnear (\d+(?:\.\d+)?)\b/) || s.match(/\b(\d+(?:\.\d+)?) near\b/);
+  if (priceNear) {
+    const target = Number(priceNear[1]);
+    if (Number.isFinite(target) && target > 0) {
+      assumptions.push(`Price level noted: near ₹${target} (use AI Assistant or check chart candles around ₹${Math.round(target * 0.9)}–₹${Math.round(target * 1.1)})`);
+      changes.push(`Price level: ~₹${target}`);
+    }
+    s = s.replace(priceNear[0], ' ');
+  }
 
   // "7 red candles ki jagah 5" / "5 instead of 7"
   const swapA = s.match(/(\d+) (?:(green|red) )?(?:consecutive )?(?:candles? )?(?:ki jagah|ke bajaye|ke badle) (\d+)/);
