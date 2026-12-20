@@ -59,7 +59,7 @@ export default function App() {
       const t = settings.theme === 'system' ? (media.matches ? 'light' : 'dark') : settings.theme;
       document.documentElement.dataset.theme = t; setTheme(t);
       document.documentElement.classList.toggle('still', !settings.animations);
-      document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'light' ? '#ffffff' : '#0a0f18');
+      document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'light' ? '#ffffff' : '#131314');
       try { localStorage.setItem('theme', settings.theme); } catch { /* optional */ }
     };
     apply(); media.addEventListener('change', apply); return () => media.removeEventListener('change', apply);
@@ -100,16 +100,28 @@ export default function App() {
       <div className={'shell' + (menu ? ' menu-open' : '')}>
         <div className="scrim" onClick={() => setMenu(false)} />
         <aside aria-label="Menu">
-          <div className="brand">Ashraf <span>AI</span> Trading Pro</div>
+          <div className="brand">Ashraf <span>Trading</span></div>
           {NAV.map(([k, icon, label]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => k === 'new' ? startChat() : go(k)}><i aria-hidden="true">{icon}</i>{label}</button>)}
           {!!chats.length && <div className="recent"><small>Recent</small>{chats.slice(0, 8).map(c => <button key={c.id} className={c.id === chat.id && view === 'chat' ? 'on' : ''} onClick={() => open(c.id)}>{c.title}</button>)}</div>}
         </aside>
         <div className="main">
-          <header>
-            <button className="icon" id="menu" aria-label="Open menu" onClick={() => setMenu(true)}>☰</button>
-            <h1>Ashraf <span>AI</span> Trading Pro</h1>
-            {status.connected ? <button className="conn" onClick={() => go('angel')}><i className="dot on" /> Angel One</button> : status.expired ? <button className="conn" onClick={() => go('angel')}><i className="dot warn" /> Expired</button> : null}
-            <button className="icon" id="newchat" aria-label="New chat" onClick={() => startChat()}>✎</button>
+          <header className="gem-header">
+            <button className="icon" id="menu" aria-label="Open menu" onClick={() => setMenu(true)}>
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 9h16M4 15h11" /></svg>
+            </button>
+            <button className="brand-btn" onClick={() => go('angel')} aria-label="Ashraf Trading data source">
+              <span>Ashraf Trading</span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              {status.connected && <i className="dot on" title="Angel One connected" />}
+              {!status.connected && status.expired && <i className="dot warn" title="Angel One expired" />}
+            </button>
+            <div className="spacer" />
+            <button className="icon" id="newchat" aria-label="New chat" onClick={() => startChat()}>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" /></svg>
+            </button>
+            <button className="icon" aria-label="More options" onClick={() => setMenu(true)}>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+            </button>
           </header>
           {error && <div className="note bad" role="alert">{error}</div>}
           {update && <div className="toast">New version ready <button className="primary" onClick={() => { flush(); navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); update.postMessage('activate'); }}>Update</button></div>}
