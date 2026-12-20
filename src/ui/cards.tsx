@@ -21,13 +21,13 @@ function useSeries(meta: DatasetMeta|null, tf: Timeframe, years: number|null) {
   useEffect(() => { let on = true; if (!meta) setAll([]); else loadSeries(meta, tf).then(c => on && setAll(c)); return () => { on = false; }; }, [meta?.id, meta?.updatedAt, tf]);
   return useMemo(() => all ? inRange(all, years) : null, [all, years]);
 }
-function ChartBlock({ candles, markers = [], focus = null, ltp }: { candles: Candle[]; markers?: { index: number; kind: Occurrence['outcome'] }[]; focus?: { index: number; n: number }|null; ltp?: number }) {
+function ChartBlock({ candles, markers = [], focus = null, ltp, symbol }: { candles: Candle[]; markers?: { index: number; kind: Occurrence['outcome'] }[]; focus?: { index: number; n: number }|null; ltp?: number; symbol?: string }) {
   const { theme } = useApp();
-  const [show, setShow] = useState<Overlays>({ sma: true, ema: false, bb: false, rsi: false, macd: false });
+  const [show, setShow] = useState<Overlays>({ sma: true, ema: false, bb: false, rsi: false, macd: false, st: true });
   return (
     <div className="chartsec">
-      <div className="chips">{(Object.keys(show) as (keyof Overlays)[]).map(k => <button key={k} className={show[k] ? 'on' : ''} onClick={() => setShow({ ...show, [k]: !show[k] })}>{{ sma: 'SMA', ema: 'EMA', bb: 'Bollinger', rsi: 'RSI', macd: 'MACD' }[k]}</button>)}</div>
-      <Chart candles={candles} markers={markers} show={show} focus={focus} ltp={ltp} theme={theme} />
+      <div className="chips">{(Object.keys(show) as (keyof Overlays)[]).map(k => <button key={k} className={show[k] ? 'on' : ''} onClick={() => setShow({ ...show, [k]: !show[k] })}>{{ sma: 'SMA', ema: 'EMA', bb: 'Bollinger', rsi: 'RSI', macd: 'MACD', st: 'Supertrend' }[k]}</button>)}</div>
+      <Chart candles={candles} markers={markers} show={show} focus={focus} ltp={ltp} theme={theme} symbol={symbol} />
     </div>
   );
 }
@@ -124,7 +124,7 @@ export function StockCard({ msg, setContext }: CardProps) {
       </dl>
       <p className="muted">Candle {last.t} IST{last.provisional ? ' (incomplete)' : ''} · {meta.source} · stored {nowIST(new Date(meta.updatedAt))} · {candles.length} candles from {candles[0].t}</p>
       {dataWarnings(candles, query.timeframe).map(w => <div className="note warn" key={w}>⚠ {w}</div>)}
-      <ChartBlock candles={candles} ltp={price} />
+      <ChartBlock candles={candles} ltp={price} symbol={query.symbol} />
     </> : <p className="muted">No {TF_LABEL[query.timeframe]} data for {query.symbol} on this device.</p>}
     <Live meta={meta} query={query} onPrice={setPrice} />
     <Download query={query} meta={meta} setContext={change} />
@@ -188,105 +188,4 @@ function Explain({ query, r }: { query: Query; r: Result }) {
       setBusy(true); setText(''); abort.current = new AbortController();
       const facts = { stock: query.symbol, timeframe: query.timeframe, rules: describePattern(query.pattern!), from: r.from, to: r.to, occurrences: r.occurrences.length, horizons: r.stats, nextCandle: r.breakouts, mfeAvg: r.mfeAvg, maeAvg: r.maeAvg };
       try { await streamAI('You explain a backtest to an Indian retail user in simple Hinglish. Use ONLY the numbers in the JSON; never calculate or invent numbers. Mention sample size. No buy/sell advice. Under 150 words.', JSON.stringify(facts), setText, abort.current.signal); }
-      catch (e) { if ((e as Error).name !== 'AbortError') setText('⚠ ' + (e as Error).message); }
-      setBusy(false);
-    }}>{busy ? '■ Stop' : '✨ Explain with AI'}</button>
-    {text && <div className="note pre">{text}<div className="muted">AI-written text. Trust the tables, not the wording.</div></div>}
-  </div>;
-}
-
-export function ResultCard({ msg, setContext }: CardProps) {
-  const { metas } = useApp();
-  const [query, setQuery] = useState(msg.query!);
-  const meta = pick(metas, query);
-  const candles = useSeries(meta, query.timeframe, query.years);
-  const [r, setR] = useState<Result|null>(null), [progress, setProgress] = useState(0), [error, setError] = useState(''), [run, setRun] = useState(0);
-  const [focus, setFocus] = useState<{ index: number; n: number }|null>(null), [detail, setDetail] = useState<Occurrence|null>(null);
-  const [limit, setLimit] = useState(10), [saved, setSaved] = useState(false);
-  const cancel = useRef(() => {}), box = useRef<HTMLDivElement>(null);
-  const signature = JSON.stringify([query.symbol, query.exchange, query.timeframe, query.years, query.pattern, query.settings]);
-  useEffect(() => {
-    if (!meta || !query.pattern?.setup.length) return;
-    let on = true; setR(null); setError(''); setProgress(0);
-    const job = scan(meta, query, p => on && setProgress(p));
-    cancel.current = job.cancel;
-    job.promise.then(async res => {
-      if (!on) return; setR(res);
-      const old = await db.historyItem(signature);
-      setSaved(!!old?.saved);
-      await db.putHistory({ ...old, id: signature, symbol: query.symbol, exchange: query.exchange, timeframe: query.timeframe, description: shortPattern(query.pattern!), analysedAt: nowIST(), period: `${res.from} to ${res.to}`, occurrences: res.occurrences.length, query, datasetId: meta.id });
-    }).catch(e => on && setError(e.message === 'cancelled' ? 'Scan cancelled.' : e.message));
-    return () => { on = false; };
-  }, [signature, meta?.id, meta?.updatedAt, run]);
-
-  const shown = useMemo(() => r ? (query.showFailed ? r.occurrences.filter(o => o.outcome === 'bearish' || o.outcome === 'sideways') : r.occurrences) : [], [r, query.showFailed]);
-  const at = useMemo(() => new Map((candles ?? []).map((c, i) => [c.t, i])), [candles]);
-  const markers = useMemo(() => shown.map(o => ({ index: at.get(o.date) ?? -1, kind: o.outcome })), [shown, at]);
-  if (!meta) return <div><p>No {TF_LABEL[query.timeframe]} data for {query.symbol} on this device.</p><Download query={query} meta={null} setContext={q => { setQuery(q); setContext(q); }} /></div>;
-  if (error) return <div><div className="note bad">{error}</div><button onClick={() => setRun(run + 1)}>Run again</button></div>;
-  if (!r || !candles) return <div className="scanning">
-    <p><span className="spinner" /> Scanning {query.symbol} {TF_LABEL[query.timeframe]}… {Math.round(progress * 100)}%</p>
-    <div className="bar"><i style={{ width: `${Math.max(4, progress * 100)}%` }} /></div>
-    <button onClick={() => cancel.current()}>Cancel</button></div>;
-
-  const h = query.settings.horizon, st = r.stats[h];
-  const hs = [...new Set([...HORIZONS, h])].sort((a, b) => a - b);
-  const rows = () => [
-    ['Symbol','Exchange','Timeframe','Source','Data range','Rules'],
-    [query.symbol, query.exchange, query.timeframe, meta.source, `${r.from} to ${r.to}`, describePattern(query.pattern!).join(' | ')],
-    [],
-    ['Pattern start','Signal candle','Entry (close)','Outcome at horizon','Horizon','MFE %','MAE %','Max drawdown %', ...hs.map(x => `Return ${x} candles %`), ...Object.values(BREAK_LABEL).map(l => 'Next: ' + l)],
-    ...shown.map(o => [o.startDate, o.date, o.entry, o.outcome ?? 'pending', h, o.mfe, o.mae, o.maxDD, ...hs.map(x => o.returns[x]), ...(Object.keys(BREAK_LABEL) as (keyof typeof BREAK_LABEL)[]).map(k => o.next ? (o.next[k] ? 'yes' : 'no') : '')]),
-  ];
-  const name = `${query.symbol}_${query.timeframe}_occurrences`;
-  return <div className="result" ref={box}>
-    <p><b>{query.symbol}</b> {TF_LABEL[query.timeframe]}: pattern <b><span className="occ">{r.occurrences.length}</span> baar</b> mila ({r.from} to {r.to}).{st.n ? <> {h} candle baad {st.bullish} bullish, {st.bearish} bearish, {st.sideways} sideways.</> : ' Is horizon ke liye abhi koi result nahi.'}</p>
-    <details><summary>Rules used</summary><ol className="rules">{describePattern(query.pattern!).map(l => <li key={l}>{l}</li>)}</ol></details>
-    {msg.warnings?.map(w => <div className="note bad" key={w}>❓ {w}</div>)}
-    <dl className="grid">
-      <div><dt>Occurrences</dt><dd>{r.occurrences.length}</dd></div>
-      <div><dt>Evaluated</dt><dd>{st.n}</dd></div>
-      <div><dt>Success (bullish)</dt><dd>{share(st.successPct)}</dd></div>
-      <div><dt>Average return</dt><dd className={cls(st.avg)}>{pct(st.avg)}</dd></div>
-      <div><dt>Median return</dt><dd className={cls(st.median)}>{pct(st.median)}</dd></div>
-      <div><dt>Frequency</dt><dd>{share(r.frequencyPct)}</dd></div>
-      <div><dt>Avg / median MFE</dt><dd>{pct(r.mfeAvg)} / {pct(r.mfeMedian)}</dd></div>
-      <div><dt>Avg / median MAE</dt><dd>{pct(r.maeAvg)} / {pct(r.maeMedian)}</dd></div>
-      <div><dt>Worst drawdown</dt><dd>{pct(r.maxDDWorst)}</dd></div>
-    </dl>
-    {st.n > 0 && <div className="dist" aria-label="Outcome distribution"><i className="bgup" style={{ flex: st.bullish }} /><i className="bgside" style={{ flex: st.sideways }} /><i className="bgdown" style={{ flex: st.bearish }} /></div>}
-    {st.n < 30 && <div className="note warn">Small sample ({st.n}). Under about 30 cases, percentages are unreliable.</div>}
-    <ChartBlock candles={candles} markers={markers} focus={focus} />
-    <h4>Forward returns</h4>
-    <div className="scroll"><table><thead><tr><th>After</th><th>n</th><th>Bull</th><th>Bear</th><th>Side</th><th>Success</th><th>Avg</th><th>Median</th></tr></thead>
-      <tbody>{hs.map(x => { const s = r.stats[x]; return <tr key={x} className={x === h ? 'sel' : ''}><td>{x}</td><td>{s.n}</td><td>{s.bullish}</td><td>{s.bearish}</td><td>{s.sideways}</td><td>{share(s.successPct)}</td><td className={cls(s.avg)}>{pct(s.avg)}</td><td className={cls(s.median)}>{pct(s.median)}</td></tr>; })}</tbody></table></div>
-    <h4>Next candle: breakout vs close confirmation</h4>
-    <div className="scroll"><table><thead><tr><th>Next candle did</th><th>Times</th><th>Share</th><th>n</th><th>Success</th><th>Avg</th><th>Median</th></tr></thead>
-      <tbody>{r.breakouts.map(b => <tr key={b.kind}><td>{BREAK_LABEL[b.kind]}</td><td>{b.count}</td><td>{share(b.count / b.of * 100)}</td><td>{b.stats.n}</td><td>{share(b.stats.successPct)}</td><td className={cls(b.stats.avg)}>{pct(b.stats.avg)}</td><td className={cls(b.stats.median)}>{pct(b.stats.median)}</td></tr>)}</tbody></table></div>
-    <p className="muted">All {r.breakouts[0]?.of ?? 0} setup matches{query.pattern!.confirm ? ' (confirmation rule not applied here)' : ''}; return from the next candle's close, {h} candles forward.</p>
-    <h4>{query.showFailed ? 'Failed (not bullish) occurrences' : 'Occurrences'} ({shown.length})</h4>
-    <label className="check"><input type="checkbox" checked={query.showFailed} onChange={e => { const q = { ...query, showFailed: e.target.checked }; setQuery(q); setContext(q); }} /> only failed</label>
-    {detail && <div className="detail">
-      <div className="condhead"><b>{detail.date}</b><button onClick={() => setDetail(null)}>✕</button></div>
-      <p>Started {detail.startDate} · entry ₹{detail.entry} · MFE {pct(detail.mfe)} · MAE {pct(detail.mae)} · drawdown {pct(detail.maxDD)}</p>
-      <p>{hs.map(x => <span className="pill" key={x}>{x}: <b className={cls(detail.returns[x])}>{pct(detail.returns[x])}</b></span>)}</p>
-    </div>}
-    <div className="scroll"><table><thead><tr><th>Signal date</th><th>Entry</th><th>Return</th><th>MFE</th><th>MAE</th></tr></thead>
-      <tbody>{shown.slice(-limit).reverse().map(o => <tr key={o.date + o.startDate} onClick={() => { setDetail(o); setFocus({ index: at.get(o.date) ?? 0, n: Date.now() }); box.current?.querySelector('.chartsec')?.scrollIntoView({ block: 'nearest' }); }}>
-        <td>{o.date}</td><td>{o.entry}</td><td className={cls(o.ret)}>{o.ret === null ? 'pending' : pct(o.ret)}</td><td>{pct(o.mfe)}</td><td>{pct(o.mae)}</td></tr>)}</tbody></table></div>
-    {shown.length > limit && <button className="wide" onClick={() => setLimit(limit + 100)}>Show more</button>}
-    <div className="row">
-      <button className="export" onClick={() => saveFile(name + '.csv', csvBlob(toCSV(rows())))}>⭳ CSV</button>
-      <button className="exportx" onClick={async () => saveFile(name + '.xlsx', await (await import('../data/xlsxWrite')).toXLSX(rows()))}>⭳ Excel</button>
-      <button className="save" onClick={async () => { const item = await db.historyItem(signature); if (item) { await db.putHistory({ ...item, saved: !saved }); setSaved(!saved); } }}>{saved ? '★ Saved' : '☆ Save analysis'}</button>
-    </div>
-    <Explain query={query} r={r} />
-    <details><summary>How this is calculated</summary><ul className="muted">
-      <li>Plain code, no AI estimates. Each rule reads only the signal candle and earlier ones.</li>
-      <li>Entry = signal candle close (confirmation candle if set). Return after N = close N candles later ÷ entry − 1.</li>
-      <li>Bullish above +{query.settings.sidewaysPct}%, bearish below −{query.settings.sidewaysPct}%, else sideways. Success is not a trading win rate (no costs or stop-loss).</li>
-      <li>{r.barsScanned} completed candles scanned; {r.excludedProvisional} incomplete excluded; {r.pending} signal(s) too recent; {r.skippedOverlap} overlapping skipped{query.pattern!.confirm ? `; setup seen ${r.setupCount} times` : ''}.</li>
-      <li>Sequential non-overlapping trades: {r.tradeCount}, drawdown {pct(r.tradeDD)}. Source: {meta.source}.</li>
-    </ul></details>
-  </div>;
-}
+      catch (e) { if ((e as Error).name !== 'AbortError')
