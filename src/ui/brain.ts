@@ -15,7 +15,7 @@ const HAS_PATTERN_WORDS = /\b(candle|candles|red|green|lal|hari|doji|hammer|engu
 
 /** Common brand / renamed-company aliases -> NSE/BSE ticker. */
 const ALIASES: [RegExp, string, string][] = [
-  [/\b(zomato|blinkit|hyperpure)\b/i, 'ETERNAL', 'Zomato/Blinkit ab **ETERNAL** (Eternal Ltd) naam se listed hai.'],
+  [/\b(zomato|blinkit|hyperpure)\b/i, 'ETERNAL', 'Zomato/Blinkit ab ETERNAL (Eternal Ltd) naam se listed hai.\n[[✓ ETERNAL weekly chart|ETERNAL weekly chart]]'],
 ];
 
 /** Fast helper to detect timeframe & years directly from free text. */
@@ -58,11 +58,11 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
     ? make(context, { kind: 'result', query: context })
     : make(context, { kind: 'text', text: has ? 'Kis stock par scan karun? Stock ka naam likhiye.' : 'Pehle pattern batayiye, jaise "3 red candles ke baad green candle".' });
 
-  // Unlisted famous brand check (e.g. Parle-G biscuits)
+  // Unlisted famous brand check (e.g. Parle-G biscuits) with clickable options
   if (/\b(parle[\s-]*g|parle\s+products?)\b/i.test(t)) {
     return make(context, {
       kind: 'text',
-      text: 'Parle-G (Parle Products Pvt. Ltd.) stock market me listed nahi hai. Dhyan rahe: BSE par jo **Parle Industries (`PARLEIND`, 532911)** dikhta hai, wo alag infra/recycling company hai — biscuit wali company nahi.',
+      text: 'Parle-G (Parle Products Pvt. Ltd.) stock market me listed nahi hai. Dhyan rahe: BSE par jo Parle Industries (PARLEIND, 532911) hai, wo alag infra/recycling company hai.\n\nNeeche tap karke chart khol sakte ho:\n[[✓ PARLEIND (BSE)|PARLEIND BSE weekly chart]] [[✓ BRITANNIA (Biscuit)|BRITANNIA weekly chart]]',
     });
   }
 
@@ -79,12 +79,12 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
     .replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ohlc|ohlcv|history|data|weekly|daily|monthly|yearly|last|pichhle|pichle|year|years|yr|yrs|saal|ka|ki|ke|dikhao|batao|chahiye|de|do|show|all|sab|sara|sare|saare|limited|ltd|\d+)\b/g, '')
     .replace(/\s+/g, ' ').trim();
 
-  // Multiple shares matched (e.g. "Adani")
+  // Multiple shares matched (e.g. "Adani") -> clickable buttons for each share
   if (hits.length > 1 && cleaned === hits[0].match && !wantsPattern) {
-    const list = hits.map(h => h.symbol).join(', ');
+    const btns = hits.map(h => `[[✓ ${h.symbol}|${h.symbol} weekly chart]]`).join(' ');
     return make(context, {
       kind: 'text',
-      text: `${hits.length} shares mile:\n${list}\n\nInme se kisi ek ka naam/symbol likho (jaise "${hits[0].symbol} weekly chart").`,
+      text: `${hits.length} shares mile — jis par tap karoge uska chart khul jayega:\n${btns}`,
     });
   }
 
