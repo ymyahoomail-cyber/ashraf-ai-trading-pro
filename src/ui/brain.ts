@@ -1,148 +1,164 @@
-/** Turns one chat message into a reply. Pure and testable: no network, no storage. */
-import { Msg, Query, DatasetMeta, TF_LABEL, Timeframe } from '../types';
-import { parseQuery } from '../nlp/parser';
-import { shortPattern } from '../nlp/describe';
-import { findSymbols } from '../data/symbols';
-import { canDerive } from '../core/aggregate';
+export type ScreenItem = {
+  symbol: string;
+  date: string;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  prevClose: number;
+  changePct: number;
+  fromDayHighPct: number;
+  brokePrevHigh: boolean;
+  brokePrevLow: boolean;
+  breakout20d: boolean;
+  breakdown20d: boolean;
+  patterns: string[];
+};
 
-export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-export interface Reply { context: Query; message: Msg }
+export type ScreenPayload = {
+  cached?: boolean;
+  updatedAt?: string;
+  count: number;
+  items: ScreenItem[];
+};
 
-const HELP = /^(hi|hello|hey|namaste|help|madad|kya kar sakte ho|what can you do|नमस्ते|मदद)[\s?!.]*$/i;
-const RUN = /^(haan|han|ha|yes|ok|okay|run|run scan|scan|scan karo|chalao|chalu karo|हाँ|हां)[\s!.]*$/i;
-const SHOW = /\b(chart|price|bhav|quote|ohlc|ohlcv|history|data)\b|चार्ट|भाव/i;
-const MULTI_SCREENER = /\b(kis\s+stock|kaun\s*sa\s+stock|kaunse\s+stock|which\s+stock|screener|screen|aaj|today|gainer|loser|girawat|uchhal|break\s*out|break\s*down)\b|किस\s*स्टॉक|कौन\s*सा\s*स्टॉक|आज|ब्रेकआउट|गिरावट|उछाल/i;
-const HAS_PATTERN_WORDS = /\b(candle|candles|red|green|lal|hari|doji|hammer|shooting|engulf\w*|pattern|scan|inside|outside|pinbar|marubozu|setup|kitni|kitne|count|ginti|bani|bana|kya hua)\b|कैंडल|लाल|हरी|पैटर्न|डोजी|हैमर|शूटिंग|कितनी|कितने|बनी|बना/i;
-const MAX_HISTORY = /\b(max|maximum|all\s*time|life\s*time|lifetime|poor[aei]\s*life|pur[aei]\s*life|life|all\s*history|poor[aei]\s*history|pur[aei]\s*history)\b|पूरे\s*लाइफ|पूरी\s*लाइफ|लाइफ\s*टाइम|पूरी\s*हिस्ट्री/i;
+export type BrainResult = {
+  mode: 'screen' | 'chat';
+  query: string;
+  matched: ScreenItem[];
+  totalCount: number;
+  updatedAt: string;
+  summary: string;
+  promptForAI: string;
+};
 
-/** Common brand / renamed-company aliases -> NSE/BSE ticker. */
-const ALIASES: [RegExp, string, string][] = [
-  [/\b(zomato|blinkit|hyperpure)\b/i, 'ETERNAL', 'Zomato/Blinkit ab ETERNAL (Eternal Ltd) naam se listed hai.\n[[✓ ETERNAL weekly chart|ETERNAL weekly chart]]'],
+const SCREEN_KEYWORDS = [
+  'stock', 'stocks', 'kitne', 'kaun', 'konsa', 'kaunsa', 'naam', 'list',
+  'high', 'low', 'top', 'gainer', 'loser', 'breakout', 'breakdown',
+  'hammer', 'doji', 'shooting', 'star', 'marubozu', 'green', 'red',
+  'pattern', 'candle', 'screen', 'screener', 'scan', 'aaj', 'daily', 'close'
 ];
 
-/** Fast helper to detect timeframe & years directly from free text. */
-function detectTf(t: string): Timeframe | null {
-  if (/\b(monthly|1mo|month)\b|मासिक/i.test(t)) return '1M';
-  if (/\b(weekly|1w|week|hafte)\b|साप्ताहिक|वीकली/i.test(t)) return '1w';
-  if (/\b(daily|1d|day|roz)\b|दैनिक|डेली/i.test(t)) return '1d';
-  if (/\b(4h|4\s*hour)\b/i.test(t)) return '4h';
-  if (/\b(1h|60m|hourly|hour)\b/i.test(t)) return '1h';
-  if (/\b(15m|15\s*min)\b/i.test(t)) return '15m';
-  if (/\b(5m|5\s*min)\b/i.test(t)) return '5m';
-  return null;
+export function isScreenerQuery(text: string): boolean {
+  const q = text.toLowerCase();
+  return SCREEN_KEYWORDS.some(k => q.includes(k));
 }
 
-function detectYears(t: string): number | null | undefined {
-  if (MAX_HISTORY.test(t)) return null;
-  const m = /\b(?:last\s+|pichhle\s+|pichle\s+)?(\d{1,2})\s*(?:y|yr|yrs|year|years|saal|साल)\b/i.exec(t);
-  if (m) return Math.max(1, Math.min(25, Number(m[1])));
-  return undefined;
+export function filterScreenItems(items: ScreenItem[], query: string): { label: string; rows: ScreenItem[] } {
+  const q = query.toLowerCase();
+  const wantsHammer = q.includes('hammer');
+  const wantsDoji = q.includes('doji');
+  const wantsStar = q.includes('shooting') || q.includes('star');
+  const wantsMarubozu = q.includes('marubozu');
+  const wantsBreakout = q.includes('breakout') || q.includes('20d') || q.includes('20 day');
+  const wantsBreakdown = q.includes('breakdown');
+  const wantsPrevHigh = q.includes('prev high') || q.includes('previous high') || q.includes('kal ka high');
+  const wantsDayHigh = q.includes('high') || q.includes('apne high') || q.includes('day high') || q.includes('top');
+
+  const patterns: string[] = [];
+  if (wantsHammer) patterns.push('hammer');
+  if (wantsDoji) patterns.push('doji');
+  if (wantsStar) patterns.push('shootingStar');
+  if (wantsMarubozu) patterns.push('marubozu');
+
+  let rows = items.slice();
+  let label = 'All screened stocks';
+
+  if (patterns.length) {
+    rows = rows.filter(x => patterns.some(p => x.patterns?.includes(p)));
+    label = `Pattern match (${patterns.join(', ')})`;
+  } else if (wantsBreakout) {
+    rows = rows.filter(x => x.breakout20d);
+    label = '20-day breakout';
+  } else if (wantsBreakdown) {
+    rows = rows.filter(x => x.breakdown20d);
+    label = '20-day breakdown';
+  } else if (wantsPrevHigh) {
+    rows = rows.filter(x => x.brokePrevHigh);
+    label = 'Broke previous high';
+  } else if (wantsDayHigh) {
+    const nearHigh = rows.filter(x => x.fromDayHighPct >= -0.5);
+    rows = (nearHigh.length ? nearHigh : rows.filter(x => x.brokePrevHigh || x.changePct > 0))
+      .sort((a, b) => b.fromDayHighPct - a.fromDayHighPct || b.changePct - a.changePct);
+    label = nearHigh.length ? 'Near / at day high (within 0.5%)' : 'Positive / broke prev high';
+  } else if (q.includes('loser') || q.includes('gir') || q.includes('down') || q.includes('red')) {
+    rows = rows.filter(x => x.changePct < 0).sort((a, b) => a.changePct - b.changePct);
+    label = 'Top losers';
+  } else if (q.includes('gainer') || q.includes('up') || q.includes('green')) {
+    rows = rows.filter(x => x.changePct > 0).sort((a, b) => b.changePct - a.changePct);
+    label = 'Top gainers';
+  }
+
+  return { label, rows };
 }
 
-function onStock(q: Query, symbol: string, exchange: Query['exchange'], metas: DatasetMeta[], forceTf?: Timeframe | null): Query {
-  const have = metas.filter(d => d.symbol === symbol);
-  const ex = have.some(d => d.exchange === exchange) || !have.length ? exchange : have[0].exchange;
-  const usable = have.filter(d => d.exchange === ex);
-  const targetTf = forceTf ?? q.timeframe;
-  const timeframe = usable.length && !usable.some(d => canDerive(d.base, targetTf)) ? usable[0].base : targetTf;
-  return { ...q, symbol, exchange: ex, timeframe };
+export async function fetchScreenData(refresh = false): Promise<ScreenPayload> {
+  const res = await fetch(`/api/screen${refresh ? '?refresh=1' : ''}`, {
+    headers: { 'x-ashraf': '1' },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Screener request failed (${res.status})`);
+  }
+  return res.json();
 }
 
-export function respond(input: string, context: Query, hasRun: boolean, metas: DatasetMeta[]): Reply {
-  const t = input.trim(), known = [...new Set(metas.map(d => d.symbol))];
-  const make = (q: Query, m: Omit<Msg, 'id'|'role'>): Reply => ({ context: q, message: { id: uid(), role: 'ai', ...m } });
-  const has = !!context.pattern?.setup.length;
-  const explicitTf = detectTf(t);
-  const explicitYears = detectYears(t);
-  const wantsPattern = HAS_PATTERN_WORDS.test(t);
-
-  if (HELP.test(t)) return make(context, { kind: 'help' });
-  if (MULTI_SCREENER.test(t)) return make(context, { kind: 'text', askAI: t });
-  if (RUN.test(t)) return has && context.symbol
-    ? make(context, { kind: 'result', query: context })
-    : make(context, { kind: 'text', text: has ? 'Kis stock par scan karun? Stock ka naam likhiye.' : 'Pehle pattern batayiye, jaise "3 red candles ke baad green candle".' });
-
-  // Unlisted famous brand check (e.g. Parle-G biscuits) with clickable options
-  if (/\b(parle[\s-]*g|parle\s+products?)\b/i.test(t)) {
-    return make(context, {
-      kind: 'text',
-      text: 'Parle-G (Parle Products Pvt. Ltd.) stock market me listed nahi hai. Dhyan rahe: BSE par jo Parle Industries (PARLEIND, 532911) hai, wo alag infra/recycling company hai.\n\nNeeche tap karke chart khol sakte ho:\n[[✓ PARLEIND (BSE)|PARLEIND BSE weekly chart]] [[✓ BRITANNIA (Biscuit)|BRITANNIA weekly chart]]',
-    });
+export function formatPlainSummary(label: string, rows: ScreenItem[], updatedAt: string, totalCount: number): string {
+  if (!rows.length) {
+    return `${label}: 0 stocks matched out of ${totalCount} (Updated: ${updatedAt}).`;
   }
+  const top = rows.slice(0, 25).map(r =>
+    `${r.symbol} (${r.c}, chg ${r.changePct}%, fromHigh ${r.fromDayHighPct}%)`
+  );
+  return `${label}: ${rows.length} stocks matched out of ${totalCount} (Session: ${rows[0].date}, Updated: ${updatedAt}). Stocks: ${top.join(', ')}.`;
+}
 
-  // Renamed brand alias check (e.g. Zomato/Blinkit -> ETERNAL)
-  for (const [re, sym, note] of ALIASES) {
-    if (re.test(t) && !wantsPattern) {
-      const q = { ...onStock(context, sym, 'NSE', metas, explicitTf), years: explicitYears !== undefined ? explicitYears : context.years, pattern: undefined };
-      return make(q, { kind: 'stock', query: q, text: note });
-    }
-  }
+export async function runBrainQuery(userQuery: string, options?: { refresh?: boolean }): Promise<BrainResult> {
+  const cleanQuery = userQuery.trim();
+  const shouldScreen = isScreenerQuery(cleanQuery);
 
-  const hits = findSymbols(t, known);
-  const cleaned = t.toLowerCase()
-    .replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ohlc|ohlcv|history|data|weekly|daily|monthly|yearly|last|pichhle|pichle|year|years|yr|yrs|saal|ka|ki|ke|dikhao|batao|chahiye|de|do|show|all|sab|sara|sare|saare|limited|ltd|group|\d+)\b/g, '')
-    .replace(/\s+/g, ' ').trim();
-
-  // Multiple shares matched (e.g. "Adani", "Birla", "Goenka") without pattern -> clickable buttons
-  if (hits.length > 1 && cleaned === hits[0].match && !wantsPattern) {
-    const btns = hits.map(h => `[[✓ ${h.symbol}|${h.symbol} weekly chart]]`).join(' ');
-    return make(context, {
-      kind: 'text',
-      text: `${hits.length} shares mile — jis par tap karoge uska chart khul jayega:\n${btns}`,
-    });
-  }
-
-  const sym = hits[0] ?? null;
-  const bare = sym && cleaned === sym.match;
-  const ticker = /^[A-Z][A-Z0-9&-]{1,19}$/.test(t) && !RUN.test(t);
-  if ((bare || ticker) && !wantsPattern) {
-    const q = {
-      ...onStock(context, bare ? sym!.symbol : t.replace(/-EQ$/, ''), sym?.exchange ?? context.exchange, metas, explicitTf),
-      years: explicitYears !== undefined ? explicitYears : context.years,
-      pattern: SHOW.test(t) || explicitTf || explicitYears !== undefined ? undefined : context.pattern,
+  if (!shouldScreen) {
+    return {
+      mode: 'chat',
+      query: cleanQuery,
+      matched: [],
+      totalCount: 0,
+      updatedAt: '',
+      summary: cleanQuery,
+      promptForAI: cleanQuery,
     };
-    return make(q, { kind: 'stock', query: q });
   }
 
-  // Direct stock + chart request (e.g. "INFY weekly chart last 5 years") — always opens fresh chart
-  if (sym && !wantsPattern && (SHOW.test(t) || explicitTf || explicitYears !== undefined)) {
-    const q = {
-      ...onStock(context, sym.symbol, sym.exchange ?? context.exchange, metas, explicitTf),
-      years: explicitYears !== undefined ? explicitYears : context.years,
-      pattern: undefined,
-    };
-    return make(q, { kind: 'stock', query: q });
-  }
+  const data = await fetchScreenData(Boolean(options?.refresh));
+  const items = Array.isArray(data.items) ? data.items : [];
+  const { label, rows } = filterScreenItems(items, cleanQuery);
+  const updatedAt = data.updatedAt || 'latest';
+  const summary = formatPlainSummary(label, rows, updatedAt, items.length);
 
-  const p = parseQuery(t, context, known);
-  let q = p.query;
-  if (explicitTf) q = { ...q, timeframe: explicitTf };
-  if (explicitYears !== undefined) q = { ...q, years: explicitYears };
-  if (q.symbol !== context.symbol) q = onStock(q, q.symbol, q.exchange, metas, explicitTf);
+  const compactRows = rows.slice(0, 30).map(r => ({
+    sym: r.symbol,
+    c: r.c,
+    chg: r.changePct,
+    fromHigh: r.fromDayHighPct,
+    prevHi: r.brokePrevHigh,
+    bo20: r.breakout20d,
+    pat: r.patterns,
+  }));
 
-  const notes = [...new Set(p.assumptions)], warnings = p.questions;
-  const understood = p.changes.length > 0;
+  const promptForAI = [
+    `User question: ${cleanQuery}`,
+    `Filter: ${label} | Date: ${items[0]?.date || 'latest'} | Matched: ${rows.length}/${items.length}`,
+    `Data: ${JSON.stringify(compactRows)}`,
+    'Reply in simple Hindi/English hybrid plain text (no ** or `). Always list exact stock names and count first.',
+  ].join('\n');
 
-  if (!understood) {
-    if (SHOW.test(t) && q.symbol && !wantsPattern) return make({ ...q, pattern: undefined }, { kind: 'stock', query: { ...q, pattern: undefined } });
-    return make(context, { kind: 'text', warnings: warnings.length ? warnings : undefined, askAI: t });
-  }
-  if (!q.pattern?.setup.length || (SHOW.test(t) && !wantsPattern)) {
-    if (q.symbol) return make({ ...q, pattern: undefined }, { kind: 'stock', query: { ...q, pattern: undefined }, warnings });
-    return make(context, { kind: 'text', text: p.changes.join(' · ') + '. Ab stock ka naam ya pattern batayiye.', warnings });
-  }
-
-  if (!q.symbol) return make(q, { kind: 'rules', query: q, notes, warnings, text: 'Stock ka naam bhi batayiye.' });
-
-  // Group match with pattern: run first stock immediately + show one-tap buttons for the rest
-  let groupNote: string | undefined;
-  if (hits.length > 1) {
-    const others = hits.slice(1).map(h => `[[✓ ${h.symbol}|${h.symbol} ${TF_LABEL[q.timeframe]} ${shortPattern(q.pattern!)}]]`).join(' ');
-    groupNote = `Group ke baaki stocks bhi ek tap mein scan karo:\n${others}`;
-  }
-
-  // Auto-run scan immediately instead of stopping at rule confirmation
-  return make(q, { kind: 'result', query: q, notes, warnings, text: groupNote });
+  return {
+    mode: 'screen',
+    query: cleanQuery,
+    matched: rows,
+    totalCount: items.length,
+    updatedAt,
+    summary,
+    promptForAI,
+  };
 }
-
-export const titleFor = (q: Query, text: string) => q.symbol ? `${q.symbol} ${q.pattern ? '· ' + shortPattern(q.pattern) : '· ' + TF_LABEL[q.timeframe]}` : text.slice(0, 40);
