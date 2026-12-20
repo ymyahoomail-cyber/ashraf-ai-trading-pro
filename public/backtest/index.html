@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7,12 +6,12 @@
   <title>Backtest Viewer</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-    body { background: #0d1117; color: #e6edf3; padding: 14px; }
-    h1 { font-size: 18px; margin-bottom: 12px; }
-    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+    body { background: #0d1117; color: #e6edf3; padding: 12px; }
+    h1 { font-size: 18px; margin-bottom: 10px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
     .tf-btn {
-      padding: 8px 14px; border: 1px solid #30363d; border-radius: 6px;
-      background: #161b22; color: #c9d1d9; cursor: pointer; font-weight: 600;
+      padding: 7px 13px; border: 1px solid #30363d; border-radius: 6px;
+      background: #161b22; color: #c9d1d9; cursor: pointer; font-weight: 600; font-size: 13px;
     }
     .tf-btn.active { background: #238636; border-color: #2ea043; color: #fff; }
     input, select {
@@ -20,16 +19,27 @@
       background: #161b22; color: #e6edf3; font-size: 14px;
     }
     input { flex: 1; min-width: 140px; }
-    .info { font-size: 13px; color: #8b949e; margin-bottom: 10px; }
-    .table-wrap { overflow-x: auto; border: 1px solid #30363d; border-radius: 8px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 600px; }
-    th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid #21262d; }
-    th:first-child, td:first-child { text-align: left; font-weight: 600; position: sticky; left: 0; background: #0d1117; }
+    .info { font-size: 12px; color: #8b949e; margin-bottom: 8px; }
+    .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #30363d; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid #21262d; white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; font-weight: 600; position: sticky; left: 0; z-index: 1; }
+    td:first-child { background: #0d1117; }
     th { background: #161b22; color: #58a6ff; cursor: pointer; user-select: none; }
+    th:first-child { background: #161b22; z-index: 2; }
     tr:hover td { background: #161b22; }
-    .pos { color: #3fb950; }
-    .neg { color: #f85149; }
+    .pos { color: #3fb950; font-weight: 600; }
+    .neg { color: #f85149; font-weight: 600; }
     .msg { padding: 20px; text-align: center; color: #8b949e; }
+    @media (max-width: 600px) {
+      body { padding: 10px 8px; }
+      h1 { font-size: 16px; }
+      table { font-size: 11.5px; }
+      th, td { padding: 7px 6px; }
+      .controls { gap: 6px; }
+      .tf-btn { padding: 6px 10px; font-size: 12px; }
+      input, select { font-size: 13px; padding: 7px 8px; }
+    }
   </style>
 </head>
 <body>
@@ -61,11 +71,11 @@
         <tr>
           <th>Symbol</th>
           <th>Trades</th>
-          <th>Wins</th>
-          <th>Losses</th>
-          <th>Win Rate %</th>
+          <th>W</th>
+          <th>L</th>
+          <th>Win %</th>
           <th>Return %</th>
-          <th>Avg Trade %</th>
+          <th>Avg %</th>
         </tr>
       </thead>
       <tbody id="tbody">
