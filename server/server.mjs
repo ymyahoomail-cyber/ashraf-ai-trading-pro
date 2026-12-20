@@ -27,10 +27,12 @@ export function parseTick(buf) {
 
 export function createApp(env = process.env) {
   const cfg = {
-    apiKey: env.ANGEL_API_KEY || '', clientCode: (env.ANGEL_CLIENT_CODE || '').toUpperCase(), password: env.APP_PASSWORD || '',
-    publicIp: env.PUBLIC_IP || '', base: env.ANGEL_BASE || 'https://apiconnect.angelone.in', login: env.ANGEL_LOGIN || 'https://smartapi.angelone.in/publisher-login',
+    apiKey: (env.ANGEL_API_KEY || '').trim(), clientCode: (env.ANGEL_CLIENT_CODE || '').trim().toUpperCase(), password: env.APP_PASSWORD || '',
+    publicIp: (env.PUBLIC_IP || '').trim(), base: env.ANGEL_BASE || 'https://apiconnect.angelone.in', login: env.ANGEL_LOGIN || 'https://smartapi.angelone.in/publisher-login',
     ws: env.ANGEL_WS || 'wss://smartapisocket.angelone.in/smart-stream', master: env.ANGEL_MASTER || 'https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json',
-    llmUrl: (env.LLM_BASE_URL || '').replace(/\/$/, ''), llmKey: env.LLM_API_KEY || '', llmModel: env.LLM_MODEL || '',
+    llmUrl: (env.LLM_BASE_URL || '').trim().replace(/\/chat\/completions\/?$/, '').replace(/\/$/, ''),
+    llmKey: (env.LLM_API_KEY || '').trim(),
+    llmModel: (env.LLM_MODEL || '').trim(),
     appDir: env.APP_DIR || join(HERE, '..', 'dist'), sessionFile: env.SESSION_FILE || join(HERE, '.session.enc'), secure: env.INSECURE_COOKIE !== '1',
     gap: Number(env.REQUEST_GAP_MS ?? 400),
   };
@@ -315,7 +317,10 @@ export function createApp(env = process.env) {
       res.on('close', () => abort.abort());
       const up = await fetch(cfg.llmUrl + '/chat/completions', { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.llmKey },
         body: JSON.stringify({ model: cfg.llmModel, stream: true, temperature: 0.2, max_tokens: 700, messages: [{ role: 'system', content: String(system).slice(0, 6000) }, { role: 'user', content: String(user).slice(0, 12000) }] }) });
-      if (!up.ok || !up.body) throw fail(502, `AI provider error ${up.status}.`);
+      if (!up.ok || !up.body) {
+        const errTxt = await up.text().catch(() => '');
+        throw fail(502, `AI provider error ${up.status}: ${errTxt.slice(0, 300)}`);
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
       for await (const chunk of up.body) res.write(chunk);
       return res.end();
