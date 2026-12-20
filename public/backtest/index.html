@@ -1,1 +1,155 @@
 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Backtest Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0d1117; color: #e6edf3; padding: 14px; }
+    h1 { font-size: 18px; margin-bottom: 12px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+    .tf-btn {
+      padding: 8px 14px; border: 1px solid #30363d; border-radius: 6px;
+      background: #161b22; color: #c9d1d9; cursor: pointer; font-weight: 600;
+    }
+    .tf-btn.active { background: #238636; border-color: #2ea043; color: #fff; }
+    input, select {
+      padding: 8px 10px; border-radius: 6px; border: 1px solid #30363d;
+      background: #161b22; color: #e6edf3; font-size: 14px;
+    }
+    input { flex: 1; min-width: 140px; }
+    .info { font-size: 13px; color: #8b949e; margin-bottom: 10px; }
+    .table-wrap { overflow-x: auto; border: 1px solid #30363d; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 600px; }
+    th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid #21262d; }
+    th:first-child, td:first-child { text-align: left; font-weight: 600; position: sticky; left: 0; background: #0d1117; }
+    th { background: #161b22; color: #58a6ff; cursor: pointer; user-select: none; }
+    tr:hover td { background: #161b22; }
+    .pos { color: #3fb950; }
+    .neg { color: #f85149; }
+    .msg { padding: 20px; text-align: center; color: #8b949e; }
+  </style>
+</head>
+<body>
+  <h1>Supertrend Backtest Viewer</h1>
+
+  <div class="controls" id="tfButtons">
+    <button class="tf-btn active" data-tf="5m">5m</button>
+    <button class="tf-btn" data-tf="15m">15m</button>
+    <button class="tf-btn" data-tf="1d">1d</button>
+    <button class="tf-btn" data-tf="1wk">1wk</button>
+    <button class="tf-btn" data-tf="1mo">1mo</button>
+  </div>
+
+  <div class="controls">
+    <input type="text" id="search" placeholder="Search symbol (e.g. TCS, CUPID)" />
+    <select id="sortBy">
+      <option value="Compounded_Return_Pct">Sort: Return %</option>
+      <option value="Win_Rate_Pct">Sort: Win Rate %</option>
+      <option value="Total_Trades">Sort: Total Trades</option>
+      <option value="Avg_Trade_Pct">Sort: Avg Trade %</option>
+    </select>
+  </div>
+
+  <div class="info" id="info">Loading...</div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Symbol</th>
+          <th>Trades</th>
+          <th>Wins</th>
+          <th>Losses</th>
+          <th>Win Rate %</th>
+          <th>Return %</th>
+          <th>Avg Trade %</th>
+        </tr>
+      </thead>
+      <tbody id="tbody">
+        <tr><td colspan="7" class="msg">Loading data...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    let currentTF = "5m";
+    let allRows = [];
+
+    function parseCSV(text) {
+      const lines = text.trim().split(/\r?\n/);
+      if (lines.length < 2) return [];
+      const headers = lines[0].split(",").map(h => h.trim());
+      return lines.slice(1).filter(Boolean).map(line => {
+        const vals = line.split(",");
+        const obj = {};
+        headers.forEach((h, i) => obj[h] = (vals[i] || "").trim());
+        return obj;
+      });
+    }
+
+    function render() {
+      const q = document.getElementById("search").value.trim().toUpperCase();
+      const sortKey = document.getElementById("sortBy").value;
+      const filtered = allRows
+        .filter(r => !q || (r.Symbol || "").toUpperCase().includes(q))
+        .sort((a, b) => (parseFloat(b[sortKey]) || 0) - (parseFloat(a[sortKey]) || 0));
+
+      document.getElementById("info").textContent =
+        `Timeframe: ${currentTF} | Showing ${filtered.length} of ${allRows.length} stocks`;
+
+      const tbody = document.getElementById("tbody");
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="msg">No stocks found.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.slice(0, 300).map(r => {
+        const ret = parseFloat(r.Compounded_Return_Pct) || 0;
+        const avg = parseFloat(r.Avg_Trade_Pct) || 0;
+        return `
+          <tr>
+            <td>${r.Symbol || ""}</td>
+            <td>${r.Total_Trades || 0}</td>
+            <td>${r.Wins || 0}</td>
+            <td>${r.Losses || 0}</td>
+            <td>${r.Win_Rate_Pct || 0}%</td>
+            <td class="${ret >= 0 ? "pos" : "neg"}">${ret}%</td>
+            <td class="${avg >= 0 ? "pos" : "neg"}">${avg}%</td>
+          </tr>`;
+      }).join("");
+    }
+
+    async function loadTF(tf) {
+      currentTF = tf;
+      document.querySelectorAll(".tf-btn").forEach(b =>
+        b.classList.toggle("active", b.dataset.tf === tf)
+      );
+      document.getElementById("info").textContent = `Loading ${tf}...`;
+      document.getElementById("tbody").innerHTML =
+        `<tr><td colspan="7" class="msg">Loading ${tf} data...</td></tr>`;
+      try {
+        const res = await fetch(`./${tf}_summary.csv?t=${Date.now()}`);
+        if (!res.ok) throw new Error(`File not found: ${tf}_summary.csv`);
+        const text = await res.text();
+        allRows = parseCSV(text);
+        render();
+      } catch (err) {
+        document.getElementById("info").textContent = `Error: ${err.message}`;
+        document.getElementById("tbody").innerHTML =
+          `<tr><td colspan="7" class="msg">Data load nahi hua (${tf}_summary.csv)</td></tr>`;
+      }
+    }
+
+    document.getElementById("tfButtons").addEventListener("click", e => {
+      if (e.target.matches(".tf-btn")) loadTF(e.target.dataset.tf);
+    });
+    document.getElementById("search").addEventListener("input", render);
+    document.getElementById("sortBy").addEventListener("change", render);
+
+    loadTF("5m");
+  </script>
+</body>
+</html>
