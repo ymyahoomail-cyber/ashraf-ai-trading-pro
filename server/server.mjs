@@ -320,6 +320,74 @@ export function createApp(env = process.env) {
       for await (const chunk of up.body) res.write(chunk);
       return res.end();
     }
+    // Multi-stock daily screener (cached for 10 min to avoid Yahoo rate limits).
+    if (path === '/api/screen') {
+      const WATCHLIST = [
+        'RELIANCE','TCS','INFY','WIPRO','SBIN','HDFCBANK','ICICIBANK','AXISBANK','KOTAKBANK','INDUSINDBK',
+        'PNB','BANKBARODA','YESBANK','ITC','LT','BHARTIARTL','HINDUNILVR','HCLTECH','TECHM','ONGC',
+        'NTPC','POWERGRID','COALINDIA','IRCTC','IRFC','RVNL','TITAN','ASIANPAINT','SUNPHARMA','CIPLA',
+        'DRREDDY','SRF','GRASIM','ULTRACEMCO','HINDALCO','ABCAPITAL','ABFRL','IDEA','ABSLAMC',
+        'CESC','PCBL','SAREGAMA','FSL','KEC','CEATLTD','ZENSARTECH',
+        'ADANIENT','ADANIGREEN','ADANIENSOL','ADANIPORTS','ADANIPOWER','ATGL','AMBUJACEM','ACC',
+        'EICHERMOT','TATAMOTORS','M&M','MARUTI','BAJAJ-AUTO','HEROMOTOCO','TVSMOTOR',
+        'TATASTEEL','TATAPOWER','TATACONSUM','TATACOMM','TRENT',
+        'BAJFINANCE','BAJAJFINSV','JIOFIN','JSWSTEEL','VEDL','DMART','HAL','BEL'
+      ];
+      const force = url.searchParams.get('refresh') === '1';
+      if (!globalThis.__screenCache) globalThis.__screenCache = { at: 0, items: [] };
+      const cache = globalThis.__screenCache;
+      if (!force && cache.items.length && Date.now() - cache.at < 10 * 60000) {
+        return json(res, 200, { cached: true, updatedAt: istString(cache.at), count: cache.items.length, items: cache.items });
+      }
+      const fetchOne = async sym => {
+        const ySym = encodeURIComponent(sym + '.NS');
+        const u = `https://query1.finance.yahoo.com/v8/finance/chart/${ySym}?range=3mo&interval=1d`;
+        try {
+          const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 AshrafAITradingPro/5.1' }, signal: AbortSignal.timeout(8000) });
+          if (!r.ok) return null;
+          const j = await r.json();
+          const res0 = j.chart?.result?.[0];
+          const q = res0?.indicators?.quote?.[0], ts = res0?.timestamp || [];
+          if (!q || ts.length < 2) return null;
+          const bars = [];
+          for (let i = 0; i < ts.length; i++) {
+            const c = q.close?.[i];
+            if (c == null || !Number.isFinite(Number(c))) continue;
+            bars.push({ t: new Date((Number(ts[i]) + 19800) * 1000).toISOString().slice(0, 10), o: Number(q.open?.[i] ?? c), h: Number(q.high?.[i] ?? c), l: Number(q.low?.[i] ?? c), c: Number(c), v: Number(q.volume?.[i] ?? 0) });
+          }
+          if (bars.length < 2) return null;
+          const last = bars[bars.length - 1], prev = bars[bars.length - 2];
+          const prev20 = bars.slice(-21, -1);
+          const hi20 = Math.max(...prev20.map(b => b.h)), lo20 = Math.min(...prev20.map(b => b.l));
+          const chg = prev.c ? +(((last.c - prev.c) / prev.c) * 100).toFixed(2) : 0;
+          const fromDayHigh = last.h ? +(((last.c - last.h) / last.h) * 100).toFixed(2) : 0;
+          const range = last.h - last.l, body = Math.abs(last.c - last.o);
+          const upper = last.h - Math.max(last.o, last.c), lower = Math.min(last.o, last.c) - last.l;
+          const patterns = [];
+          if (last.c > last.o) patterns.push('green'); else if (last.c < last.o) patterns.push('red');
+          if (range > 0) {
+            if (body / range <= 0.1) patterns.push('doji');
+            if (body > 0 && lower >= 2 * body && upper <= 0.5 * body) patterns.push('hammer');
+            if (body > 0 && upper >= 2 * body && lower <= 0.5 * body) patterns.push('shootingStar');
+            if (body / range >= 0.85) patterns.push('marubozu');
+          }
+          return {
+            symbol: sym, date: last.t, o: +last.o.toFixed(2), h: +last.h.toFixed(2), l: +last.l.toFixed(2), c: +last.c.toFixed(2),
+            prevClose: +prev.c.toFixed(2), changePct: chg, fromDayHighPct: fromDayHigh,
+            brokePrevHigh: last.h > prev.h, brokePrevLow: last.l < prev.l,
+            breakout20d: last.c > hi20, breakdown20d: last.c < lo20,
+            patterns,
+          };
+        } catch { return null; }
+      };
+      const items = [];
+      for (let i = 0; i < WATCHLIST.length; i += 8) {
+        const batch = await Promise.all(WATCHLIST.slice(i, i + 8).map(fetchOne));
+        for (const x of batch) if (x) items.push(x);
+      }
+      cache.at = Date.now(); cache.items = items;
+      return json(res, 200, { cached: false, updatedAt: istString(cache.at), count: items.length, items });
+    }
     throw fail(404, 'Unknown request');
   }
 
