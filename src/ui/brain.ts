@@ -11,7 +11,8 @@ export interface Reply { context: Query; message: Msg }
 const HELP = /^(hi|hello|hey|namaste|help|madad|kya kar sakte ho|what can you do|नमस्ते|मदद)[\s?!.]*$/i;
 const RUN = /^(haan|han|ha|yes|ok|okay|run|run scan|scan|scan karo|chalao|chalu karo|हाँ|हां)[\s!.]*$/i;
 const SHOW = /\b(chart|price|bhav|quote|ohlc|ohlcv|history|data)\b|चार्ट|भाव/i;
-const HAS_PATTERN_WORDS = /\b(candle|candles|red|green|lal|hari|doji|hammer|engulf\w*|pattern|scan|inside|outside|pinbar|marubozu|setup|kitni baar|kya hua)\b|कैंडल|लाल|हरी|पैटर्न/i;
+const HAS_PATTERN_WORDS = /\b(candle|candles|red|green|lal|hari|doji|hammer|shooting|engulf\w*|pattern|scan|inside|outside|pinbar|marubozu|setup|kitni|kitne|count|ginti|bani|bana|kya hua)\b|कैंडल|लाल|हरी|पैटर्न|डोजी|हैमर|शूटिंग|कितनी|कितने|बनी|बना/i;
+const MAX_HISTORY = /\b(max|maximum|all\s*time|life\s*time|lifetime|poor[aei]\s*life|pur[aei]\s*life|life|all\s*history|poor[aei]\s*history|pur[aei]\s*history)\b|पूरे\s*लाइफ|पूरी\s*लाइफ|लाइफ\s*टाइम|पूरी\s*हिस्ट्री/i;
 
 /** Common brand / renamed-company aliases -> NSE/BSE ticker. */
 const ALIASES: [RegExp, string, string][] = [
@@ -30,10 +31,11 @@ function detectTf(t: string): Timeframe | null {
   return null;
 }
 
-function detectYears(t: string): number | null {
+function detectYears(t: string): number | null | undefined {
+  if (MAX_HISTORY.test(t)) return null;
   const m = /\b(?:last\s+|pichhle\s+|pichle\s+)?(\d{1,2})\s*(?:y|yr|yrs|year|years|saal|साल)\b/i.exec(t);
   if (m) return Math.max(1, Math.min(25, Number(m[1])));
-  return null;
+  return undefined;
 }
 
 function onStock(q: Query, symbol: string, exchange: Query['exchange'], metas: DatasetMeta[], forceTf?: Timeframe | null): Query {
@@ -69,17 +71,17 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   // Renamed brand alias check (e.g. Zomato/Blinkit -> ETERNAL)
   for (const [re, sym, note] of ALIASES) {
     if (re.test(t) && !wantsPattern) {
-      const q = { ...onStock(context, sym, 'NSE', metas, explicitTf), years: explicitYears ?? context.years, pattern: undefined };
+      const q = { ...onStock(context, sym, 'NSE', metas, explicitTf), years: explicitYears !== undefined ? explicitYears : context.years, pattern: undefined };
       return make(q, { kind: 'stock', query: q, text: note });
     }
   }
 
   const hits = findSymbols(t, known);
   const cleaned = t.toLowerCase()
-    .replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ohlc|ohlcv|history|data|weekly|daily|monthly|yearly|last|pichhle|pichle|year|years|yr|yrs|saal|ka|ki|ke|dikhao|batao|chahiye|de|do|show|all|sab|sara|sare|saare|limited|ltd|\d+)\b/g, '')
+    .replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ohlc|ohlcv|history|data|weekly|daily|monthly|yearly|last|pichhle|pichle|year|years|yr|yrs|saal|ka|ki|ke|dikhao|batao|chahiye|de|do|show|all|sab|sara|sare|saare|limited|ltd|group|\d+)\b/g, '')
     .replace(/\s+/g, ' ').trim();
 
-  // Multiple shares matched (e.g. "Adani") -> clickable buttons for each share
+  // Multiple shares matched (e.g. "Adani", "Birla", "Goenka") without pattern -> clickable buttons
   if (hits.length > 1 && cleaned === hits[0].match && !wantsPattern) {
     const btns = hits.map(h => `[[✓ ${h.symbol}|${h.symbol} weekly chart]]`).join(' ');
     return make(context, {
@@ -94,17 +96,17 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   if ((bare || ticker) && !wantsPattern) {
     const q = {
       ...onStock(context, bare ? sym!.symbol : t.replace(/-EQ$/, ''), sym?.exchange ?? context.exchange, metas, explicitTf),
-      years: explicitYears ?? context.years,
-      pattern: SHOW.test(t) || explicitTf || explicitYears ? undefined : context.pattern,
+      years: explicitYears !== undefined ? explicitYears : context.years,
+      pattern: SHOW.test(t) || explicitTf || explicitYears !== undefined ? undefined : context.pattern,
     };
     return make(q, { kind: 'stock', query: q });
   }
 
   // Direct stock + chart request (e.g. "INFY weekly chart last 5 years") — always opens fresh chart
-  if (sym && !wantsPattern && (SHOW.test(t) || explicitTf || explicitYears)) {
+  if (sym && !wantsPattern && (SHOW.test(t) || explicitTf || explicitYears !== undefined)) {
     const q = {
       ...onStock(context, sym.symbol, sym.exchange ?? context.exchange, metas, explicitTf),
-      years: explicitYears ?? context.years,
+      years: explicitYears !== undefined ? explicitYears : context.years,
       pattern: undefined,
     };
     return make(q, { kind: 'stock', query: q });
@@ -113,11 +115,10 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   const p = parseQuery(t, context, known);
   let q = p.query;
   if (explicitTf) q = { ...q, timeframe: explicitTf };
-  if (explicitYears) q = { ...q, years: explicitYears };
+  if (explicitYears !== undefined) q = { ...q, years: explicitYears };
   if (q.symbol !== context.symbol) q = onStock(q, q.symbol, q.exchange, metas, explicitTf);
 
   const notes = [...new Set(p.assumptions)], warnings = p.questions;
-  const changed = JSON.stringify(q.pattern) !== JSON.stringify(context.pattern);
   const understood = p.changes.length > 0;
 
   if (!understood) {
@@ -129,10 +130,17 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
     return make(context, { kind: 'text', text: p.changes.join(' · ') + '. Ab stock ka naam ya pattern batayiye.', warnings });
   }
 
-  // A brand-new pattern is shown for confirmation first. Follow-ups on an already-run analysis run straight away.
-  const modified = p.changes.some(c => c.startsWith('Changed'));
-  if (!hasRun || (changed && !modified) || !q.symbol) return make(q, { kind: 'rules', query: q, notes, warnings, text: q.symbol ? undefined : 'Stock ka naam bhi batayiye.' });
-  return make(q, { kind: 'result', query: q, notes, warnings });
+  if (!q.symbol) return make(q, { kind: 'rules', query: q, notes, warnings, text: 'Stock ka naam bhi batayiye.' });
+
+  // Group match with pattern: run first stock immediately + show one-tap buttons for the rest
+  let groupNote: string | undefined;
+  if (hits.length > 1) {
+    const others = hits.slice(1).map(h => `[[✓ ${h.symbol}|${h.symbol} ${TF_LABEL[q.timeframe]} ${shortPattern(q.pattern!)}]]`).join(' ');
+    groupNote = `Group ke baaki stocks bhi ek tap mein scan karo:\n${others}`;
+  }
+
+  // Auto-run scan immediately instead of stopping at rule confirmation
+  return make(q, { kind: 'result', query: q, notes, warnings, text: groupNote });
 }
 
 export const titleFor = (q: Query, text: string) => q.symbol ? `${q.symbol} ${q.pattern ? '· ' + shortPattern(q.pattern) : '· ' + TF_LABEL[q.timeframe]}` : text.slice(0, 40);
