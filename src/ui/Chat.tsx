@@ -12,6 +12,16 @@ const QUICK_SHARES = ['RELIANCE', 'TCS', 'WIPRO', 'INFY', 'ADANIGREEN', 'HDFCBAN
 /** Files waiting for their import card; File objects cannot be stored in chat history. */
 const attached = new Map<string, File[]>();
 
+/** Splits [[Label|Command]] markers out of a text reply so they render as tappable chips. */
+function parseButtons(text: string): { body: string; buttons: { label: string; cmd: string }[] } {
+  const buttons: { label: string; cmd: string }[] = [];
+  const body = text.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, (_, label, cmd) => {
+    buttons.push({ label: label.trim(), cmd: cmd.trim() });
+    return '';
+  }).trim();
+  return { body, buttons };
+}
+
 /** Cards are built only when they come near the screen, which keeps long chats fast. */
 function WhenVisible({ children, eager }: { children: React.ReactNode; eager: boolean }) {
   const ref = useRef<HTMLDivElement>(null), [on, setOn] = useState(eager);
@@ -26,12 +36,15 @@ function WhenVisible({ children, eager }: { children: React.ReactNode; eager: bo
 const Message = memo(function Message({ m, last, act }: { m: Msg; last: boolean; act: React.MutableRefObject<Actions> }) {
   if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.text}</div></div>;
   const props = { msg: m, update: (p: Partial<Msg>) => act.current.update(m.id, p), setContext: (q: Query) => act.current.setContext(q), reply: (x: Omit<Msg, 'id'|'role'>) => act.current.reply(x) };
+  const parsed = m.kind === 'text' && m.text ? parseButtons(m.text) : null;
   return <div className="msg ai"><div className="avatar" aria-hidden="true">A</div><div className={'bubble' + (m.kind === 'text' || m.kind === 'help' ? '' : ' card')}>
     {m.kind === 'help' && <><p>Main aapke stored market data par candle patterns scan karta hoon. Likh kar poochhiye:</p><ul>
       <li>Stock ka naam: <i>TCS</i> ya <i>INFY BSE</i></li><li><i>Reliance weekly chart me last 5 years, 3 red candles ke baad green candle</i></li>
       <li>Follow-up: <i>result 10 candles ke baad dikhao</i>, <i>failed patterns bhi dikhao</i>, <i>3 red candles ki jagah 5 kar do</i></li>
       <li><b>＋</b> se CSV / XLSX / bhavcopy ZIP attach karein</li></ul></>}
-    {m.kind === 'text' && <>{m.text && <p className="pre">{m.text}</p>}{m.warnings?.map(w => <div className="note warn" key={w}>❓ {w}</div>)}
+    {m.kind === 'text' && <>{parsed?.body && <p className="pre">{parsed.body}</p>}
+      {!!parsed?.buttons.length && <div className="chips" style={{ flexWrap: 'wrap', marginTop: 8 }}>{parsed.buttons.map(b => <button key={b.cmd} type="button" onClick={() => act.current.send(b.cmd)}>{b.label}</button>)}</div>}
+      {m.warnings?.map(w => <div className="note warn" key={w}>❓ {w}</div>)}
       {m.askAI && <><p className="muted">Example: "3 red candles ke baad green candle". Ya "help" likhiye.</p><Suspense fallback={null}><AskAI text={m.askAI} query={act.current.context()} reply={props.reply} /></Suspense></>}</>}
     {m.kind === 'import' && (attached.has(m.id)
       ? <WhenVisible eager><ImportPanel files={attached.get(m.id)!} onDone={(summary, first) => { attached.delete(m.id); act.current.update(m.id, { kind: 'text', text: summary }); if (first) { const q = { ...act.current.context(), symbol: first.symbol, exchange: first.exchange, timeframe: first.base }; act.current.setContext(q); act.current.reply({ kind: 'stock', query: q }); } }} /></WhenVisible>
@@ -42,7 +55,7 @@ const Message = memo(function Message({ m, last, act }: { m: Msg; last: boolean;
     {(m.kind === 'stock' || m.kind === 'result') && m.warnings?.map(w => <div className="note warn" key={w}>❓ {w}</div>)}
   </div></div>;
 });
-interface Actions { update: (id: string, p: Partial<Msg>) => void; setContext: (q: Query) => void; reply: (m: Omit<Msg, 'id'|'role'>) => void; context: () => Query }
+interface Actions { update: (id: string, p: Partial<Msg>) => void; setContext: (q: Query) => void; reply: (m: Omit<Msg, 'id'|'role'>) => void; context: () => Query; send: (t: string) => void }
 
 export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => void }) {
   const { metas } = useApp();
@@ -57,6 +70,7 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
     setContext: q => { if (JSON.stringify(q) !== JSON.stringify(latest.current.context)) save({ ...latest.current, context: q }); },
     reply: m => { save({ ...latest.current, updatedAt: Date.now(), context: m.query ?? latest.current.context, hasRun: latest.current.hasRun || m.kind === 'result', messages: [...latest.current.messages, { id: uid(), role: 'ai', ...m }] }); setSent(n => n + 1); },
     context: () => latest.current.context,
+    send: (t: string) => send(t),
   };
 
   useEffect(() => () => { try { recRef.current?.stop(); } catch { /* ignore */ } }, []);
