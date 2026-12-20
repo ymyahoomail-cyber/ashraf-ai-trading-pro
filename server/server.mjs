@@ -139,10 +139,12 @@ export function createApp(env = process.env) {
     if (!interval) throw fail(400, 'Unsupported timeframe.');
     const start = Math.floor(Date.parse(from + 'T00:00:00Z') / 1000);
     const end = Math.floor((Date.parse(to + 'T00:00:00Z') + DAY) / 1000);
-    const now = Math.floor(Date.now()/1000);
-    const maxAge = interval === '1m' ? 7*DAY/1000 : ['5m','15m','30m'].includes(interval) ? 60*DAY/1000 : interval === '60m' ? 730*DAY/1000 : 5*365*DAY/1000;
-    if (now - start > maxAge) throw fail(400, `Yahoo Finance currently limits ${tf} history. Choose a shorter date range or use daily candles.`);
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(token)}?period1=${start}&period2=${end}&interval=${interval}&events=div%2Csplits`;
+    const now = Math.floor(Date.now() / 1000);
+    const maxAge = interval === '1m' ? 6 * DAY / 1000 : ['5m','15m','30m'].includes(interval) ? 58 * DAY / 1000 : interval === '60m' ? 720 * DAY / 1000 : null;
+    const effectiveStart = maxAge ? Math.max(start, now - maxAge) : start;
+    const url = interval === '1d' && (now - start > 5 * 365 * DAY / 1000)
+      ? `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(token)}?range=max&interval=1d&events=div%2Csplits`
+      : `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(token)}?period1=${effectiveStart}&period2=${end}&interval=${interval}&events=div%2Csplits`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 AshrafAITradingPro/5.1' }, signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]) });
     if (!res.ok) throw fail(res.status === 429 ? 429 : 502, `Yahoo Finance history unavailable (${res.status}). Try later or import a CSV.`);
     const payload = await res.json();
@@ -156,7 +158,7 @@ export function createApp(env = process.env) {
       const ist = new Date((Number(ts[i]) + 19800) * 1000).toISOString().slice(0,16).replace('T',' ');
       out.push([ist, Number(q.open?.[i] ?? c), Number(q.high?.[i] ?? c), Number(q.low?.[i] ?? c), Number(c), Number(q.volume?.[i] ?? 0)]);
     }
-    return { candles: out, truncated: false, provider: 'Yahoo Finance (unofficial; delayed)' };
+    return { candles: out, truncated: maxAge ? effectiveStart > start : false, provider: 'Yahoo Finance (unofficial; delayed)' };
   }
 
   // ---- history ----
