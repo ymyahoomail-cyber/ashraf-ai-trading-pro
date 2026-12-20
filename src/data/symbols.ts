@@ -31,11 +31,29 @@ export const SYMBOLS: [string, string[]][] = [
   ['RVNL', ['rvnl', 'rail vikas']],
   ['ZOMATO', ['zomato']],
   ['TITAN', ['titan']],
-  ['ULTRACEMCO', ['ultracemco', 'ultratech', 'ultratech cement']],
   ['ASIANPAINT', ['asianpaint', 'asian paints', 'asian paint']],
   ['SUNPHARMA', ['sunpharma', 'sun pharma']],
   ['CIPLA', ['cipla']],
   ['DRREDDY', ['drreddy', 'dr reddy', 'reddy']],
+  ['SRF', ['srf', 'srf limited', 'एसआरएफ']],
+
+  // Aditya Birla Group
+  ['GRASIM', ['grasim', 'grasim industries', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+  ['ULTRACEMCO', ['ultracemco', 'ultratech', 'ultratech cement', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+  ['HINDALCO', ['hindalco', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+  ['ABCAPITAL', ['abcapital', 'aditya birla capital', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+  ['ABFRL', ['abfrl', 'aditya birla fashion', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+  ['IDEA', ['idea', 'vodafone idea', 'vi', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+  ['ABSLAMC', ['abslmac', 'absl amc', 'aditya birla sun life', 'birla', 'aditya birla', 'birla group', 'बिरला', 'आदित्य बिरला']],
+
+  // Goenka Group (RPG & RP-Sanjiv Goenka)
+  ['CESC', ['cesc', 'goenka', 'goenka group', 'rpg', 'rpsg', 'गोयनका']],
+  ['PCBL', ['pcbl', 'goenka', 'goenka group', 'rpg', 'rpsg', 'गोयनका']],
+  ['SAREGAMA', ['saregama', 'goenka', 'goenka group', 'rpg', 'rpsg', 'गोयनका']],
+  ['FSL', ['fsl', 'firstsource', 'goenka', 'goenka group', 'rpg', 'rpsg', 'गोयनका']],
+  ['KEC', ['kec', 'kec international', 'goenka', 'goenka group', 'rpg', 'गोयनका']],
+  ['CEATLTD', ['ceat', 'ceatltd', 'goenka', 'goenka group', 'rpg', 'गोयनका']],
+  ['ZENSARTECH', ['zensar', 'zensartech', 'goenka', 'goenka group', 'rpg', 'गोयनका']],
 
   // Adani Group
   ['ADANIENT', ['adanient', 'adani enterprises', 'adani enterprise', 'adani']],
@@ -70,7 +88,6 @@ export const SYMBOLS: [string, string[]][] = [
   ['JIOFIN', ['jiofin', 'jio financial', 'jio']],
 
   // Metals & Others
-  ['HINDALCO', ['hindalco']],
   ['JSWSTEEL', ['jswsteel', 'jsw steel']],
   ['VEDL', ['vedl', 'vedanta']],
   ['DMART', ['dmart', 'avenue supermarts']],
@@ -79,7 +96,7 @@ export const SYMBOLS: [string, string[]][] = [
 ];
 
 function cleanText(text: string): string {
-  return ' ' + text.toLowerCase().replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ka|ki|ke|dikhao|show|all|sab|sara|sare|saare|limited|ltd)\b/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  return ' ' + text.toLowerCase().replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ka|ki|ke|dikhao|show|all|sab|sara|sare|saare|limited|ltd|group)\b/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
 }
 
 export function findSymbols(text: string, extra: string[] = []): { symbol: string; exchange: Exchange | null; match: string }[] {
