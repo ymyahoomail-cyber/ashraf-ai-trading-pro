@@ -66,7 +66,7 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
     const el = list.current; if (!el) return;
     const users = el.querySelectorAll<HTMLElement>('.msg.user');
     const target = users[users.length - 1];
-    if (target) el.scrollTop = target.offsetTop - 8; else el.scrollTop = 0;
+    if (target) el.scrollTop = target.offsetTop - 76; else el.scrollTop = 0;
   }, [chat.id, sent]);
 
   function push(user: string, make: () => { context: Query; message: Msg }) {
@@ -138,8 +138,17 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
               <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v3M8 21h8" />
             </svg>
           </button>
-          <button id="send" className={'icon send' + (text.trim() ? ' ready' : '')} aria-label="Send" onClick={() => send()} disabled={!text.trim()}>
-            <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
+          {text.trim() ? (
+            <button id="send" className="icon send ready" aria-label="Send" onClick={() => send()}>
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+          ) : (
+            <button type="button" className={'icon voice-wave' + (listening ? ' live' : '')} aria-label={listening ? 'Stop voice mode' : 'Start voice mode'} onClick={toggleVoice}>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M9 10a2.5 2.5 0 0 1 0 4" /><path d="M13 7a6 6 0 0 1 0 10" /><path d="M5 9v6" />
+              </svg>
+            </button>
+          )}
         </div>
         <div className="disclaimer">Educational analysis only — not investment advice.</div>
       </div>
