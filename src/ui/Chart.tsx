@@ -3,11 +3,46 @@ import type { Candle } from '../types';
 import { sma, ema, rsi, macd, bollinger } from '../core/indicators';
 
 export interface Marker { index: number; kind: 'bullish'|'bearish'|'sideways'|null }
-export interface Overlays { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; macd: boolean }
+export interface Overlays { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; macd: boolean; st?: boolean }
 const readColors = () => { const c = getComputedStyle(document.documentElement), v = (n: string) => c.getPropertyValue(n).trim();
   return { up: v('--up'), down: v('--down'), grid: v('--line'), text: v('--muted'), sma: '#d99a1e', ema: '#2f8cf0', bb: '#8f6cf0', side: v('--muted'), ink: v('--text') }; };
 const fmt = (v: number) => v >= 1000 ? v.toFixed(1) : v.toFixed(2);
 export const volText = (v: number) => Number.isNaN(v) ? 'n/a' : v >= 1e7 ? (v/1e7).toFixed(2) + ' Cr' : v >= 1e5 ? (v/1e5).toFixed(2) + ' L' : String(v);
+
+function calcSupertrend(candles: Candle[], period = 10, mult = 3) {
+  const n = candles.length;
+  const line = new Array<number>(n).fill(NaN);
+  const dir = new Array<number>(n).fill(0);
+  if (n < period + 1) return { line, dir };
+  const tr = new Array<number>(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    const h = candles[i].h, l = candles[i].l;
+    if (i === 0) tr[i] = h - l;
+    else { const pc = candles[i - 1].c; tr[i] = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)); }
+  }
+  const atr = new Array<number>(n).fill(NaN);
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += tr[i];
+  atr[period - 1] = sum / period;
+  for (let i = period; i < n; i++) atr[i] = (atr[i - 1] * (period - 1) + tr[i]) / period;
+  let upper = 0, lower = 0, trend = 1;
+  for (let i = period - 1; i < n; i++) {
+    const hl2 = (candles[i].h + candles[i].l) / 2;
+    const bu = hl2 + mult * atr[i], bl = hl2 - mult * atr[i];
+    if (i === period - 1) {
+      upper = bu; lower = bl; trend = candles[i].c >= hl2 ? 1 : -1;
+    } else {
+      const pc = candles[i - 1].c;
+      upper = (bu < upper || pc > upper) ? bu : upper;
+      lower = (bl > lower || pc < lower) ? bl : lower;
+      if (trend === 1 && candles[i].c < lower) trend = -1;
+      else if (trend === -1 && candles[i].c > upper) trend = 1;
+    }
+    dir[i] = trend;
+    line[i] = trend === 1 ? lower : upper;
+  }
+  return { line, dir };
+}
 
 export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: Candle[]; markers: Marker[]; show: Overlays; focus: { index: number; n: number }|null; ltp?: number; theme: string }) {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
@@ -15,9 +50,10 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
   const [cross, setCross] = useState<{ i: number; y: number }|null>(null);
   const [size, setSize] = useState({ w: 360, h: 320 });
   const [full, setFull] = useState(false);
+  const [stOn, setStOn] = useState(true);
   const ind = useMemo(() => {
     const close = candles.map(c => c.c);
-    return { sma: sma(close, 20), ema: ema(close, 50), bb: bollinger(close), rsi: rsi(close), macd: macd(close) };
+    return { sma: sma(close, 20), ema: ema(close, 50), bb: bollinger(close), rsi: rsi(close), macd: macd(close), st: calcSupertrend(candles, 10, 3) };
   }, [candles]);
   useEffect(() => { setView(v => ({ count: Math.min(v.count, Math.max(20, candles.length)), end: candles.length })); setCross(null); }, [candles]);
   useEffect(() => { if (focus) { setView(v => ({ count: v.count, end: Math.min(candles.length, Math.max(v.count, focus.index + Math.floor(v.count / 2))) })); setCross({ i: focus.index, y: -1 }); } }, [focus]);
@@ -33,6 +69,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
   // view can be stale for one render after the data changes, so clamp to the loaded candles.
   const end = Math.min(candles.length, Math.round(view.end)), start = Math.max(0, Math.min(end - 1, Math.round(view.end - view.count)));
   const step = plotW / view.count;
+  const showSt = show.st ?? stOn;
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -47,6 +84,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
     const vis = candles.slice(start, end), X = (i: number) => (i - start + 0.5) * step;
     let lo = Math.min(...vis.map(c => c.l)), hi = Math.max(...vis.map(c => c.h));
     if (show.bb) for (let i = start; i < end; i++) { if (ind.bb.lower[i] < lo) lo = ind.bb.lower[i]; if (ind.bb.upper[i] > hi) hi = ind.bb.upper[i]; }
+    if (showSt) for (let i = start; i < end; i++) { const v = ind.st.line[i]; if (!Number.isNaN(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } }
     const pad = (hi - lo || hi * 0.01) * 0.08; lo -= pad; hi += pad;
     const Y = (p: number) => (hi - p) / (hi - lo) * priceH;
     g.strokeStyle = COL.grid; g.fillStyle = COL.text; g.lineWidth = 1;
@@ -69,6 +107,16 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
     if (show.sma) line(ind.sma, COL.sma, Y);
     if (show.ema) line(ind.ema, COL.ema, Y);
     if (show.bb) { line(ind.bb.upper, COL.bb, Y); line(ind.bb.mid, COL.bb, Y); line(ind.bb.lower, COL.bb, Y); }
+    if (showSt) {
+      g.lineWidth = 1.6;
+      for (let i = Math.max(start, 1); i < end; i++) {
+        const v0 = ind.st.line[i - 1], v1 = ind.st.line[i], d1 = ind.st.dir[i], d0 = ind.st.dir[i - 1];
+        if (Number.isNaN(v0) || Number.isNaN(v1)) continue;
+        g.strokeStyle = d1 === 1 ? COL.up : COL.down;
+        if (d1 === d0) { g.beginPath(); g.moveTo(X(i - 1), Y(v0)); g.lineTo(X(i), Y(v1)); g.stroke(); }
+      }
+      g.lineWidth = 1;
+    }
     for (const m of markers) if (m.index >= start && m.index < end) {
       const x = X(m.index), y = Math.min(priceH - 8, Y(candles[m.index].l) + 4);
       g.fillStyle = m.kind === 'bullish' ? COL.up : m.kind === 'bearish' ? COL.down : COL.side;
@@ -81,7 +129,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
     g.restore();
     if (ltp !== undefined) { const y = Math.max(8, Math.min(priceH - 8, Y(ltp))); g.fillStyle = COL.ema; g.fillRect(plotW, y - 8, axisW, 15); g.fillStyle = '#fff'; g.fillText(fmt(ltp), plotW + 4, y + 3); }
     g.fillStyle = COL.text; let lx = 4;
-    for (const [on, label, color] of [[show.sma,'SMA 20',COL.sma],[show.ema,'EMA 50',COL.ema],[show.bb,'BB 20,2',COL.bb]] as const) if (on) { g.fillStyle = color; g.fillText(label, lx, 10); lx += g.measureText(label).width + 10; }
+    for (const [on, label, color] of [[show.sma,'SMA 20',COL.sma],[show.ema,'EMA 50',COL.ema],[show.bb,'BB 20,2',COL.bb],[showSt,'ST 10,3',ind.st.dir[end - 1] === 1 ? COL.up : COL.down]] as const) if (on) { g.fillStyle = color; g.fillText(label, lx, 10); lx += g.measureText(label).width + 10; }
     let top = priceH + volH;
     g.fillStyle = COL.text; g.fillText('Vol ' + volText(vmax), plotW + 2, priceH + 12);
     if (show.rsi) {
@@ -107,7 +155,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
     }
     });
     return () => cancelAnimationFrame(frame);
-  }, [candles, markers, show, view, cross, size, ind, ltp, theme]);
+  }, [candles, markers, show, showSt, view, cross, size, ind, ltp, theme]);
 
   // Touch: drag = scroll, pinch = zoom, tap or long-press = crosshair.
   const pts = useRef(new Map<number, { x: number; y: number }>());
@@ -151,6 +199,7 @@ export function Chart({ candles, markers, show, focus, ltp, theme }: { candles: 
           onWheel={e => setView(clamp(view.count * (e.deltaY > 0 ? 1.15 : 0.87), view.end))} />
       </div>
       <div className="chartbtns">
+        <button className={showSt ? 'on' : ''} onClick={() => setStOn(!stOn)}>ST (10,3)</button>
         <button onClick={() => setView(clamp(view.count * 0.7, view.end))}>＋ Zoom</button>
         <button onClick={() => setView(clamp(view.count * 1.4, view.end))}>－ Zoom</button>
         <button onClick={() => setView(clamp(view.count, view.end - view.count * 0.8))}>◀</button>
