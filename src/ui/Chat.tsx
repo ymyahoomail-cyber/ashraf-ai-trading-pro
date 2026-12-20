@@ -8,6 +8,7 @@ const StockCard = card('StockCard'), RulesCard = card('RulesCard'), ResultCard =
 const ImportPanel = lazy(() => import('./ImportPanel'));
 
 const EXAMPLES = ['RELIANCE', 'weekly chart me 3 red candles ke baad green candle', '5 candles ke baad result dikhao', 'साप्ताहिक चार्ट में 3 लाल कैंडल के बाद हरी कैंडल'];
+const QUICK_SHARES = ['RELIANCE', 'TCS', 'WIPRO', 'INFY', 'ADANIGREEN', 'HDFCBANK', 'MRF', 'SBIN'];
 /** Files waiting for their import card; File objects cannot be stored in chat history. */
 const attached = new Map<string, File[]>();
 
@@ -103,6 +104,7 @@ export default function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: Ch
         {!!chat.messages.length && <div className="tail" />}
       </div>
       <div className="composer">
+        <div className="chips" aria-label="Quick shares">{QUICK_SHARES.map(s => <button key={s} className={c.symbol === s ? 'on' : ''} onClick={() => send(s)} disabled={thinking}>{s}</button>)}</div>
         {(c.symbol || c.pattern) && <div className="context">{c.symbol && <span>{c.symbol} · {c.exchange}</span>}<span>{c.timeframe}</span>{c.years && <span>{c.years}y</span>}{c.pattern && <span>pattern set</span>}</div>}
         <div className="inputbar">
           <label className="icon attach" aria-label="Attach CSV or Excel">＋<input id="attach" type="file" multiple accept=".csv,.txt,.xlsx,.zip" onChange={e => { attach(e.target.files); e.target.value = ''; }} /></label>
