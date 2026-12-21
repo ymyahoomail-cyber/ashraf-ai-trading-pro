@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Candle } from '../types';
 
 export interface Marker { index: number; kind: 'bullish'|'bearish'|'sideways'|null }
@@ -7,7 +7,87 @@ export interface Overlays { sma: boolean; ema: boolean; bb: boolean; rsi: boolea
 export const volText = (v: number) =>
   Number.isNaN(v) ? 'n/a' : v >= 1e7 ? (v / 1e7).toFixed(2) + ' Cr' : v >= 1e5 ? (v / 1e5).toFixed(2) + ' L' : String(v);
 
-export function Chart({ show, theme, symbol }: {
+interface STSummary {
+  value: number;
+  trend: 'BULLISH' | 'BEARISH';
+  flips: number;
+  lastFlipType: 'BUY' | 'SELL' | null;
+  lastFlipDate: string;
+  lastFlipPrice: number;
+  sinceFlipPct: number;
+}
+
+/** Exact Wilder ATR Supertrend calculation (same formula as TradingView ta.supertrend). */
+function calcSupertrend(candles: Candle[], period: number, mult: number): STSummary | null {
+  const p = Math.max(1, Math.round(period));
+  const m = Math.max(0.1, mult);
+  if (!candles || candles.length <= p) return null;
+
+  const tr: number[] = new Array(candles.length);
+  tr[0] = candles[0].h - candles[0].l;
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i], prevC = candles[i - 1].c;
+    tr[i] = Math.max(c.h - c.l, Math.abs(c.h - prevC), Math.abs(c.l - prevC));
+  }
+
+  let atr = 0;
+  for (let i = 0; i < p; i++) atr += tr[i];
+  atr /= p;
+
+  let finalUpper = 0;
+  let finalLower = 0;
+  let dir: 1 | -1 = 1;
+  let flips = 0;
+  let lastFlipType: 'BUY' | 'SELL' | null = null;
+  let lastFlipDate = '';
+  let lastFlipPrice = 0;
+
+  for (let i = p - 1; i < candles.length; i++) {
+    if (i > p - 1) atr = (atr * (p - 1) + tr[i]) / p;
+    const c = candles[i];
+    const hl2 = (c.h + c.l) / 2;
+    const basicUpper = hl2 + m * atr;
+    const basicLower = hl2 - m * atr;
+
+    if (i === p - 1) {
+      finalUpper = basicUpper;
+      finalLower = basicLower;
+      dir = c.c >= hl2 ? 1 : -1;
+      continue;
+    }
+
+    const prevC = candles[i - 1].c;
+    finalUpper = (basicUpper < finalUpper || prevC > finalUpper) ? basicUpper : finalUpper;
+    finalLower = (basicLower > finalLower || prevC < finalLower) ? basicLower : finalLower;
+
+    const prevDir = dir;
+    if (prevDir === 1 && c.c < finalLower) dir = -1;
+    else if (prevDir === -1 && c.c > finalUpper) dir = 1;
+
+    if (dir !== prevDir) {
+      flips++;
+      lastFlipType = dir === 1 ? 'BUY' : 'SELL';
+      lastFlipDate = c.t;
+      lastFlipPrice = c.c;
+    }
+  }
+
+  const last = candles[candles.length - 1];
+  const value = dir === 1 ? finalLower : finalUpper;
+  const sinceFlipPct = lastFlipPrice > 0 ? ((last.c / lastFlipPrice) - 1) * 100 : 0;
+
+  return {
+    value,
+    trend: dir === 1 ? 'BULLISH' : 'BEARISH',
+    flips,
+    lastFlipType,
+    lastFlipDate,
+    lastFlipPrice,
+    sinceFlipPct,
+  };
+}
+
+export function Chart({ candles, show, theme, symbol }: {
   candles: Candle[];
   markers: Marker[];
   show: Overlays;
@@ -18,11 +98,18 @@ export function Chart({ show, theme, symbol }: {
 }) {
   const [full, setFull] = useState(false);
   const [stOn, setStOn] = useState(true);
+  const [stPeriod, setStPeriod] = useState(6);
+  const [stMult, setStMult] = useState(1.5);
 
   const showSt = show.st ?? stOn;
   const tvTheme = theme === 'light' ? 'light' : 'dark';
   const clean = symbol ? symbol.replace(/\.NS$/i, '').replace(/^NSE:/i, '').toUpperCase() : 'RELIANCE';
   const tvSymbol = clean.includes(':') ? clean : `BSE:${clean}`;
+
+  const stResult = useMemo(
+    () => (showSt ? calcSupertrend(candles, stPeriod, stMult) : null),
+    [candles, showSt, stPeriod, stMult]
+  );
 
   const params = new URLSearchParams({
     symbol: tvSymbol,
@@ -50,15 +137,57 @@ export function Chart({ show, theme, symbol }: {
         style={{ width: '100%', height: full ? '86vh' : 460, border: 'none', borderRadius: 10, background: tvTheme === 'dark' ? '#131722' : '#fff' }}
         allowFullScreen
       />
-      <div className="chartbtns">
+      <div className="chartbtns" style={{ flexWrap: 'wrap', gap: 6 }}>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, padding: '2px 8px', border: '1px solid var(--line)', borderRadius: 6, cursor: 'pointer' }}>
           <input type="checkbox" checked={showSt} onChange={() => setStOn(!stOn)} />
-          ST (10,3)
+          ST ({stPeriod},{stMult})
         </label>
+        {showSt && (
+          <>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, padding: '2px 6px', border: '1px solid var(--line)', borderRadius: 6 }}>
+              P:
+              <input
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                value={stPeriod}
+                onChange={e => setStPeriod(Math.max(1, Math.min(100, Number(e.target.value) || 6)))}
+                style={{ width: 42, background: 'transparent', color: 'inherit', border: 'none', fontSize: 12, textAlign: 'center' }}
+              />
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, padding: '2px 6px', border: '1px solid var(--line)', borderRadius: 6 }}>
+              M:
+              <input
+                type="number"
+                min={0.1}
+                max={20}
+                step={0.1}
+                value={stMult}
+                onChange={e => setStMult(Math.max(0.1, Math.min(20, Number(e.target.value) || 1.5)))}
+                style={{ width: 46, background: 'transparent', color: 'inherit', border: 'none', fontSize: 12, textAlign: 'center' }}
+              />
+            </label>
+          </>
+        )}
         <button onClick={() => { setFull(!full); full ? document.exitFullscreen?.().catch(() => {}) : document.documentElement.requestFullscreen?.().catch(() => {}); }}>
           {full ? '✕ Exit' : '⛶ Full'}
         </button>
       </div>
+      {showSt && stResult && (
+        <div className="note" style={{ marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
+          <b>ST ({stPeriod}, {stMult}):</b>{' '}
+          <span style={{ color: stResult.trend === 'BULLISH' ? '#22c55e' : '#ef4444', fontWeight: 700 }}>
+            {stResult.trend === 'BULLISH' ? '🟢 BULLISH' : '🔴 BEARISH'}
+          </span>{' '}
+          · Level: <b>₹{stResult.value.toFixed(2)}</b> · Flips: <b>{stResult.flips}</b>
+          {stResult.lastFlipType && (
+            <>
+              {' '}· Last {stResult.lastFlipType}: <b>{stResult.lastFlipDate}</b> @ ₹{stResult.lastFlipPrice.toFixed(2)} ({stResult.sinceFlipPct >= 0 ? '+' : ''}{stResult.sinceFlipPct.toFixed(2)}%)
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
