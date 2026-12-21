@@ -204,6 +204,8 @@
   </div>
 
   <script>
+    const RAW_BASE = "https://raw.githubusercontent.com/ymyahoomail-cyber/ashraf-ai-trading-pro/main/public/backtest";
+
     let currentTF = "5m";
     let allRows = [];
     let modalReqId = 0;
@@ -214,7 +216,7 @@
     let lastMode = ""; // "ohlc" | "trades"
     let uploadedCandles = null; // { sym, candles }
     let uploadedTradesMap = null; // Map(sym -> rows)
-    const tradesCsvCache = {}; // tf -> { found, bySym }
+    const tradesCsvCache = {}; // tf -> { found, bySym, source }
     const candleCache = {}; // "SYM|TF" -> candles
 
     const TF_RANGE = {
@@ -231,6 +233,14 @@
       }[ch]));
     }
 
+    function normSym(s) {
+      return String(s || "").replace(/^\uFEFF/, "").trim().replace(/\.NS$/i, "").toUpperCase();
+    }
+
+    function cleanDate(s) {
+      return String(s || "").replace(/\s+00:00:00$/, "").trim();
+    }
+
     function fmtNum(v) {
       return (v === null || v === undefined || Number.isNaN(v)) ? "—" : Number(v).toFixed(2);
     }
@@ -245,6 +255,7 @@
       const lines = text.trim().split(/\r?\n/);
       if (lines.length < 2) return [];
       const splitLine = (line) => {
+        if (!line.includes('"')) return line.split(",").map(v => v.trim());
         const out = [];
         let cur = "", inQ = false;
         for (let i = 0; i < line.length; i++) {
@@ -269,6 +280,82 @@
         headers.forEach((h, i) => obj[h] = (vals[i] || "").trim());
         return obj;
       });
+    }
+
+    function parseTradesCSV(text) {
+      const bySym = new Map();
+      const len = text.length;
+      let pos = 0;
+
+      const nextLine = () => {
+        if (pos >= len) return null;
+        const nl = text.indexOf("\n", pos);
+        const end = nl === -1 ? len : nl;
+        let line = text.slice(pos, end);
+        pos = nl === -1 ? len : nl + 1;
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        return line;
+      };
+
+      const splitFast = (line) => {
+        if (!line.includes('"')) return line.split(",");
+        const out = [];
+        let cur = "", inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+            else inQ = !inQ;
+          } else if (ch === "," && !inQ) {
+            out.push(cur);
+            cur = "";
+          } else {
+            cur += ch;
+          }
+        }
+        out.push(cur);
+        return out;
+      };
+
+      const headerLine = nextLine();
+      if (!headerLine) return { bySym, rowCount: 0, header: "" };
+      const headers = splitFast(headerLine).map(h => h.replace(/^\uFEFF/, "").trim());
+      const low = headers.map(h => h.toLowerCase());
+      const symIdx = low.indexOf("symbol");
+      const entryDateIdx = low.indexOf("entry_date");
+      const flipDateIdx = low.indexOf("green_flip_date");
+      const exitDateIdx = low.indexOf("exit_date");
+      if (symIdx === -1 || (entryDateIdx === -1 && flipDateIdx === -1) || exitDateIdx === -1) {
+        return { bySym, rowCount: 0, header: headerLine.trim() };
+      }
+
+      const epIdx = low.indexOf("entry_price");
+      const xpIdx = low.indexOf("exit_price");
+      const pnlIdx = low.indexOf("pnl_pct");
+      const resIdx = low.indexOf("result");
+
+      let rowCount = 0;
+      let line;
+      while ((line = nextLine()) !== null) {
+        if (!line.trim()) continue;
+        const vals = splitFast(line);
+        const s = normSym(vals[symIdx]);
+        if (!s) continue;
+        const obj = {
+          Symbol: s,
+          Entry_Date: (vals[entryDateIdx !== -1 ? entryDateIdx : flipDateIdx] || "").trim(),
+          Green_Flip_Date: flipDateIdx !== -1 ? (vals[flipDateIdx] || "").trim() : "",
+          Entry_Price: epIdx !== -1 ? (vals[epIdx] || "").trim() : "",
+          Exit_Date: (vals[exitDateIdx] || "").trim(),
+          Exit_Price: xpIdx !== -1 ? (vals[xpIdx] || "").trim() : "",
+          PnL_Pct: pnlIdx !== -1 ? (vals[pnlIdx] || "").trim() : "",
+          Result: resIdx !== -1 ? (vals[resIdx] || "").trim() : ""
+        };
+        if (!bySym.has(s)) bySym.set(s, []);
+        bySym.get(s).push(obj);
+        rowCount++;
+      }
+      return { bySym, rowCount, header: headerLine.trim() };
     }
 
     function render() {
@@ -354,31 +441,37 @@
 
     async function tryTradesCSV(tf) {
       if (tradesCsvCache[tf]) return tradesCsvCache[tf];
-      try {
-        const res = await fetchWithTimeout(`./${tf}_trades.csv?t=${Date.now()}`, 8000);
-        if (!res.ok) {
-          tradesCsvCache[tf] = { found: false, bySym: new Map() };
-          return tradesCsvCache[tf];
+      const bust = Date.now();
+      const urls = [
+        { label: `./${tf}_trades.csv`, url: `./${tf}_trades.csv?t=${bust}` },
+        { label: `GitHub raw (${tf}_trades.csv)`, url: `${RAW_BASE}/${tf}_trades.csv?t=${bust}` }
+      ];
+      const errs = [];
+      for (const src of urls) {
+        try {
+          const res = await fetchWithTimeout(src.url, 25000);
+          if (!res.ok) {
+            errs.push(`${src.label}: HTTP ${res.status}`);
+            continue;
+          }
+          const text = await res.text();
+          if (/^\s*<!doctype|^\s*<html/i.test(text)) {
+            errs.push(`${src.label}: HTML returned (not CSV)`);
+            continue;
+          }
+          const parsed = parseTradesCSV(text);
+          if (parsed.bySym.size > 0) {
+            const entry = { found: true, bySym: parsed.bySym, source: src.label, err: "" };
+            tradesCsvCache[tf] = entry;
+            return entry;
+          }
+          errs.push(`${src.label}: no valid trades (header: ${parsed.header.slice(0, 80)})`);
+        } catch (e) {
+          errs.push(`${src.label}: ${e && e.name === "AbortError" ? "timeout" : (e?.message || "fetch error")}`);
         }
-        const text = await res.text();
-        if (/^\s*<!doctype|^\s*<html/i.test(text)) {
-          tradesCsvCache[tf] = { found: false, bySym: new Map() };
-          return tradesCsvCache[tf];
-        }
-        const rows = parseCSV(text);
-        const bySym = new Map();
-        for (const r of rows) {
-          const s = (r.Symbol || "").replace(/\.NS$/i, "").toUpperCase();
-          if (!s) continue;
-          if (!bySym.has(s)) bySym.set(s, []);
-          bySym.get(s).push(r);
-        }
-        tradesCsvCache[tf] = { found: bySym.size > 0, bySym };
-        return tradesCsvCache[tf];
-      } catch {
-        tradesCsvCache[tf] = { found: false, bySym: new Map() };
-        return tradesCsvCache[tf];
       }
+      // Failed attempt is not permanently cached so the next tap can retry.
+      return { found: false, bySym: new Map(), source: "", err: errs.join(" | ") };
     }
 
     function parseYahooChart(json, isIntraday) {
@@ -407,7 +500,7 @@
     }
 
     async function fetchYahooCandles(sym, tf, force) {
-      const cleanSym = sym.replace(/\.NS$/i, "").toUpperCase();
+      const cleanSym = normSym(sym);
       const key = `${cleanSym}|${tf}`;
       if (!force && candleCache[key]) return candleCache[key];
 
@@ -678,9 +771,22 @@
       lastMode = "trades";
       const indexed = rows.map((r, i) => ({ ...r, _idx: i + 1 }));
       const list = newestFirst ? [...indexed].reverse() : indexed;
-      renderSummaryStrip(activeRow, [["Loaded Trades", rows.length]]);
+      let wins = 0, losses = 0, comp = 1, hasPnl = false;
+      for (const r of rows) {
+        const pnl = parseFloat(r.PnL_Pct);
+        if (!Number.isNaN(pnl)) { comp *= (1 + pnl / 100); hasPnl = true; }
+        if (r.Result === "WIN") wins++;
+        else if (r.Result === "LOSS") losses++;
+      }
+      const compPct = hasPnl ? (comp - 1) * 100 : null;
+      const extra = [["Loaded Trades", rows.length]];
+      if (wins + losses > 0) extra.push(["CSV W / L", `${wins} / ${losses}`]);
+      if (compPct !== null) extra.push(["CSV Return", fmtPct(compPct), compPct >= 0]);
+
+      renderSummaryStrip(activeRow, extra);
       document.getElementById("modalMeta").innerHTML =
-        `<b>Source:</b> ${esc(sourceText)} · Exact saved trades (${esc(currentTF)}). High Break ke liye live fetch ya OHLC CSV use karo.`;
+        `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) trades (${esc(currentTF)}).<br>` +
+        `Note: Is CSV mein Entry–Exit dates hain; Green Flip / High Break levels ke liye ↻ Retry Live ya OHLC CSV use karo.`;
       document.getElementById("mExport").style.display = rows.length ? "inline-flex" : "none";
 
       document.getElementById("modalContent").innerHTML = `
@@ -704,9 +810,9 @@
                 return `
                   <tr>
                     <td>${r._idx}</td>
-                    <td style="text-align:left;">${esc(r.Entry_Date || r.Green_Flip_Date || "—")}</td>
+                    <td style="text-align:left;">${esc(cleanDate(r.Entry_Date || r.Green_Flip_Date) || "—")}</td>
                     <td>${esc(r.Entry_Price || "—")}</td>
-                    <td style="text-align:left;">${esc(r.Exit_Date || "—")}</td>
+                    <td style="text-align:left;">${esc(cleanDate(r.Exit_Date) || "—")}</td>
                     <td>${esc(r.Exit_Price || "—")}</td>
                     <td class="${cls}">${Number.isNaN(pnl) ? "—" : fmtPct(pnl)}</td>
                     <td class="${r.Result === "WIN" ? "pos" : (r.Result === "LOSS" ? "neg" : "muted")}">${esc(r.Result || "—")}</td>
@@ -750,15 +856,19 @@
         return;
       }
 
-      // 3) Check pre-saved ./<tf>_trades.csv (if matching default 6,1.5 SMA and not forcing live recalculation)
+      // 3) Check pre-saved ./<tf>_trades.csv (with raw.githubusercontent.com fallback)
+      let tradesErr = "";
       const isDefaultST = (p === 6 && m === 1.5 && atrMode === "sma");
       if (!forceLive && isDefaultST) {
+        document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) ka saved trades CSV la raha hoon…`;
+        document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(currentTF)}_trades.csv for ${esc(activeSym)}…</div>`;
         const tc = await tryTradesCSV(currentTF);
         if (reqId !== modalReqId) return;
         if (tc.found && tc.bySym.has(activeSym)) {
-          renderTradesRows(tc.bySym.get(activeSym), `./${currentTF}_trades.csv`);
+          renderTradesRows(tc.bySym.get(activeSym), tc.source);
           return;
         }
+        tradesErr = tc.found ? `${activeSym} is not listed in ${tc.source}.` : tc.err;
       }
 
       // 4) Live fetch from Yahoo Finance chart API via fallback chain
@@ -782,17 +892,18 @@
       } catch (err) {
         if (reqId !== modalReqId) return;
         document.getElementById("modalMeta").textContent = "Live data nahi mil paya.";
+        const csvNote = tradesErr ? `<br><span style="color:#d29922;"><b>Saved CSV note:</b> ${esc(tradesErr)}</span>` : "";
         document.getElementById("modalContent").innerHTML = `
           <div class="err-box">
-            <b>${esc(err.message)}</b><br>
+            <b>${esc(err.message)}</b>${csvNote}<br>
             Free public proxy kabhi-kabhi busy/timeout hota hai. Upar <b>↻ Retry Live</b> dabao, ya <b>⭳ Load CSV</b> se Colab ka <code>backtest_trades.csv</code> / stock OHLC CSV upload karke turant saari dates dekh sakte ho.
           </div>`;
       }
     }
 
     function openStockModal(sym) {
-      activeSym = sym.toUpperCase();
-      activeRow = allRows.find(r => (r.Symbol || "").toUpperCase() === activeSym) || null;
+      activeSym = normSym(sym);
+      activeRow = allRows.find(r => normSym(r.Symbol) === activeSym) || null;
       document.getElementById("mPeriod").value = document.getElementById("stPeriod").value || 6;
       document.getElementById("mMult").value = document.getElementById("stMult").value || 1.5;
       document.getElementById("mAtr").value = document.getElementById("stAtr").value || "sma";
@@ -880,7 +991,7 @@
       if (cols.includes("entry_date") && cols.includes("exit_date")) {
         uploadedTradesMap = new Map();
         for (const r of rows) {
-          const s = (r.Symbol || activeSym).replace(/\.NS$/i, "").toUpperCase();
+          const s = normSym(r.Symbol || activeSym);
           if (!uploadedTradesMap.has(s)) uploadedTradesMap.set(s, []);
           uploadedTradesMap.get(s).push(r);
         }
@@ -894,7 +1005,7 @@
         const pick = (r, name) => r[name] ?? r[name.toLowerCase()] ?? r[name.toUpperCase()];
         const hasSym = cols.includes("symbol");
         const matched = hasSym
-          ? rows.filter(r => (pick(r, "Symbol") || "").replace(/\.NS$/i, "").toUpperCase() === activeSym)
+          ? rows.filter(r => normSym(pick(r, "Symbol")) === activeSym)
           : rows;
         const candles = matched.map(r => ({
           t: pick(r, "Date") || pick(r, "Datetime") || "",
