@@ -1,6 +1,19 @@
 import React, { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Chat as ChatT, Msg, Query } from '../types';
-import { askAIScreener, respond, titleFor, uid } from './brain';
+import {
+  askAIScreener,
+  attachChatCsvFiles,
+  clearChatCsvs,
+  formatCsvWelcome,
+  getActiveChatCsv,
+  getChatCsvList,
+  getLastUploadedCsvFiles,
+  removeChatCsv,
+  respond,
+  setActiveChatCsvId,
+  titleFor,
+  uid,
+} from './brain';
 import { useApp } from './ctx';
 
 const card = (name: 'StockCard'|'RulesCard'|'ResultCard'|'AskAI') =>
@@ -17,6 +30,11 @@ const EXAMPLES = [
 const QUICK_SHARES = ['RELIANCE', 'TCS', 'WIPRO', 'INFY', 'ADANIGREEN', 'HDFCBANK', 'MRF', 'SBIN'];
 /** Files waiting for their import card; File objects cannot be stored in chat history. */
 const attached = new Map<string, File[]>();
+/** Raw uploaded CSV/TSV/TXT files per chat so "Save to Charts" can pass them to ImportPanel. */
+const lastRawChatFiles = new Map<string, File[]>();
+
+const IMPORT_TO_CHARTS_RE = /^(import\s+csv\s+to\s+charts?|save\s+csv\s+to\s+charts?|save\s+to\s+charts?|open\s+import\s+panel|chart\s+import)$/i;
+const CSV_EXT_RE = /\.(csv|tsv|txt)$/i;
 
 /** Splits [[Label|Command]] markers out of a text reply so they render as tappable chips. */
 function parseButtons(text: string): { body: string; buttons: { label: string; cmd: string }[] } {
@@ -54,12 +72,13 @@ const Message = memo(function Message({ m, last, act }: { m: Msg; last: boolean;
       <div className={'bubble' + (m.kind === 'text' || m.kind === 'help' ? '' : ' card')}>
         {m.kind === 'help' && (
           <>
-            <p>Main aapke stored market data par candle patterns scan karta hoon aur live AI screener bhi chalata hoon. Likh kar poochhiye:</p>
+            <p>Main aapke stored market data par candle patterns scan karta hoon, live AI screener chalata hoon, aur uploaded CSV files ka analysis karta hoon. Likh kar poochhiye:</p>
             <ul>
               <li>Stock ka naam: <i>TCS</i> ya <i>INFY BSE</i></li>
               <li><i>Reliance weekly chart me last 5 years, 3 red candles ke baad green candle</i></li>
               <li>Live AI Screener: <i>Thursday ko konsa stock 2% up huwa tha</i></li>
-              <li><b>＋</b> se CSV / XLSX / bhavcopy ZIP attach karein</li>
+              <li><b>＋</b> se CSV / TSV / TXT attach karke seedha chat me sawaal poochhein (e.g. <i>top 10 return</i>, <i>MARSONS ki detail</i>, <i>win rate &gt; 50</i>)</li>
+              <li><b>＋</b> se XLSX / bhavcopy ZIP ya OHLC CSV chart storage me import karein</li>
             </ul>
           </>
         )}
@@ -68,8 +87,8 @@ const Message = memo(function Message({ m, last, act }: { m: Msg; last: boolean;
             {parsed?.body && <p className="pre">{parsed.body}</p>}
             {!!parsed?.buttons.length && (
               <div className="chips" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-                {parsed.buttons.map(b => (
-                  <button key={b.cmd} type="button" onClick={() => act.current.send(b.cmd)}>
+                {parsed.buttons.map((b, i) => (
+                  <button key={`${b.cmd}_${i}`} type="button" onClick={() => act.current.send(b.cmd)}>
                     {b.label}
                   </button>
                 ))}
@@ -129,6 +148,7 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
   const { metas } = useApp();
   const [text, setText] = useState(''), [thinking, setThinking] = useState(false), [shown, setShown] = useState(30), [sent, setSent] = useState(0);
   const [listening, setListening] = useState(false);
+  const [, setCsvRev] = useState(0);
   const list = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), recRef = useRef<any>(null);
   const latest = useRef(chat); latest.current = chat;
   const save = (c: ChatT) => { latest.current = c; onChange(c); };
@@ -161,6 +181,7 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
 
   function push(user: string, make: () => { context: Query; message: Msg }) {
     const c = latest.current;
+    const activeChatId = c.id;
     const mine: Msg = { id: uid(), role: 'user', kind: 'text', text: user };
     save({ ...c, updatedAt: Date.now(), messages: [...c.messages, mine] });
     setSent(n => n + 1);
@@ -171,7 +192,10 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
         const r = make(), now = latest.current;
         const msgId = r.message.id;
         const isAIQuery = r.message.kind === 'text' && !!r.message.askAI;
-        const initialMsg: Msg = isAIQuery ? { ...r.message, text: 'Scanning...' } : r.message;
+        const hasCsv = !!getActiveChatCsv(activeChatId);
+        const initialMsg: Msg = isAIQuery
+          ? { ...r.message, text: hasCsv ? 'CSV analyze kar raha hoon...' : 'Scanning...' }
+          : r.message;
 
         save({
           ...now,
@@ -183,6 +207,7 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
 
         if (isAIQuery && r.message.askAI) {
           const finalReply = await askAIScreener(r.message.askAI, {
+            chatId: activeChatId,
             onChunk: chunk => act.current.update(msgId, { text: chunk }),
           });
           act.current.update(msgId, { text: finalReply });
@@ -198,10 +223,32 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
     }, 0));
   }
 
+  function openImportPanelForStoredFiles(label: string) {
+    const chatId = latest.current.id;
+    const stored = getLastUploadedCsvFiles(chatId);
+    const raw = stored.length ? stored : (lastRawChatFiles.get(chatId) ?? []);
+    if (!raw.length) {
+      push(label, () => ({
+        context: latest.current.context,
+        message: { id: uid(), role: 'ai', kind: 'text', text: 'Import karne ke liye koi uploaded file nahi mili. ＋ se CSV file dobara attach karo.' },
+      }));
+      return;
+    }
+    push(label, () => {
+      const id = uid();
+      attached.set(id, raw);
+      return { context: latest.current.context, message: { id, role: 'ai', kind: 'import' } };
+    });
+  }
+
   function send(value = text) {
     const t = value.trim(); if (!t || thinking) return;
     setText(''); if (input.current) input.current.style.height = '';
-    push(t, () => respond(t, latest.current.context, latest.current.hasRun, metas));
+    if (IMPORT_TO_CHARTS_RE.test(t)) {
+      openImportPanelForStoredFiles(t);
+      return;
+    }
+    push(t, () => respond(t, latest.current.context, latest.current.hasRun, metas, latest.current.id));
   }
 
   function toggleVoice() {
@@ -224,17 +271,83 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
   }
 
   function attach(files: FileList|null) {
-    if (!files?.length) return;
+    if (!files?.length || thinking) return;
     const all = [...files];
-    push(`📎 ${all.length > 3 ? all.length + ' files' : all.map(f => f.name).join(', ')}`, () => {
-      const id = uid();
-      attached.set(id, all);
-      return { context: latest.current.context, message: { id, role: 'ai', kind: 'import' } };
-    });
+    const csvFiles = all.filter(f => CSV_EXT_RE.test(f.name));
+    const otherFiles = all.filter(f => !CSV_EXT_RE.test(f.name));
+
+    // Only XLSX/ZIP attached -> preserve existing ImportPanel flow directly
+    if (!csvFiles.length) {
+      push(`📎 ${all.length > 3 ? all.length + ' files' : all.map(f => f.name).join(', ')}`, () => {
+        const id = uid();
+        attached.set(id, all);
+        return { context: latest.current.context, message: { id, role: 'ai', kind: 'import' } };
+      });
+      return;
+    }
+
+    const c = latest.current;
+    const chatId = c.id;
+    const label = `📎 ${all.length > 3 ? all.length + ' files' : all.map(f => f.name).join(', ')}`;
+    lastRawChatFiles.set(chatId, [
+      ...(lastRawChatFiles.get(chatId) ?? []).filter(prev => !csvFiles.some(f => f.name === prev.name)),
+      ...csvFiles,
+    ]);
+
+    const mine: Msg = { id: uid(), role: 'user', kind: 'text', text: label };
+    save({ ...c, updatedAt: Date.now(), messages: [...c.messages, mine] });
+    setSent(n => n + 1);
+    setThinking(true);
+
+    requestAnimationFrame(() => setTimeout(async () => {
+      try {
+        const { added, failed } = await attachChatCsvFiles(chatId, csvFiles);
+        setCsvRev(n => n + 1);
+        const now = latest.current;
+        const extraMsgs: Msg[] = [];
+
+        if (added.length > 0) {
+          extraMsgs.push({
+            id: uid(),
+            role: 'ai',
+            kind: 'text',
+            text: formatCsvWelcome(added, failed),
+          });
+        } else if (failed.length > 0) {
+          extraMsgs.push({
+            id: uid(),
+            role: 'ai',
+            kind: 'text',
+            text: `⚠ CSV Chat Analyzer me load nahi hui: ${failed.join(' | ')}\n[[📥 Open Import Panel|import csv to charts]]`,
+          });
+        }
+
+        if (otherFiles.length > 0) {
+          const id = uid();
+          attached.set(id, otherFiles);
+          extraMsgs.push({ id, role: 'ai', kind: 'import' });
+        }
+
+        save({
+          ...now,
+          title: now.title === 'New chat' ? titleFor(now.context, `CSV: ${csvFiles[0].name}`) : now.title,
+          messages: [...now.messages, ...extraMsgs],
+        });
+      } catch (e) {
+        save({
+          ...latest.current,
+          messages: [...latest.current.messages, { id: uid(), role: 'ai', kind: 'text', text: '⚠ ' + (e as Error).message }],
+        });
+      }
+      setThinking(false);
+      setSent(n => n + 1);
+    }, 0));
   }
 
   const hidden = Math.max(0, chat.messages.length - shown);
   const c = chat.context;
+  const csvList = getChatCsvList(chat.id);
+  const activeCsv = getActiveChatCsv(chat.id);
 
   return (
     <div className="chat">
@@ -252,6 +365,61 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
         {!!chat.messages.length && <div className="tail" />}
       </div>
       <div className="composer">
+        {csvList.length > 0 && (
+          <div className="chips" aria-label="Attached CSV files" style={{ alignItems: 'center' }}>
+            {csvList.map(ds => {
+              const isOn = activeCsv?.id === ds.id;
+              return (
+                <div key={ds.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={isOn ? 'on' : ''}
+                    title={`${ds.name} (${ds.rowCount} rows, ${ds.headers.length} cols)`}
+                    onClick={() => {
+                      setActiveChatCsvId(chat.id, ds.id);
+                      setCsvRev(n => n + 1);
+                    }}
+                  >
+                    📄 {ds.name} ({ds.rowCount})
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${ds.name}`}
+                    style={{ padding: '5px 7px', minHeight: 32, fontSize: 12 }}
+                    onClick={() => {
+                      removeChatCsv(chat.id, ds.id);
+                      lastRawChatFiles.set(
+                        chat.id,
+                        (lastRawChatFiles.get(chat.id) ?? []).filter(f => f.name !== ds.name)
+                      );
+                      setCsvRev(n => n + 1);
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              );
+            })}
+            <button type="button" onClick={() => send('csv summary')} disabled={thinking}>📋 Summary</button>
+            <button type="button" onClick={() => send('csv columns')} disabled={thinking}>🗂 Columns</button>
+            <button type="button" onClick={() => send('top 10')} disabled={thinking}>🏆 Top 10</button>
+            {activeCsv?.looksLikeOhlc && (
+              <button type="button" onClick={() => send('import csv to charts')} disabled={thinking}>📥 Charts Import</button>
+            )}
+            {csvList.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearChatCsvs(chat.id);
+                  lastRawChatFiles.delete(chat.id);
+                  setCsvRev(n => n + 1);
+                }}
+              >
+                Clear CSV
+              </button>
+            )}
+          </div>
+        )}
         <div className="chips" aria-label="Quick shares">
           {QUICK_SHARES.map(s => (
             <button key={s} className={c.symbol === s ? 'on' : ''} onClick={() => send(s)} disabled={thinking}>{s}</button>
@@ -267,14 +435,14 @@ export function Chat({ chat, onChange }: { chat: ChatT; onChange: (c: ChatT) => 
         )}
         <div className="inputbar">
           <label className="icon attach" aria-label="Attach CSV or Excel">
-            ＋<input id="attach" type="file" multiple accept=".csv,.txt,.xlsx,.zip" onChange={e => { attach(e.target.files); e.target.value = ''; }} />
+            ＋<input id="attach" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.zip" onChange={e => { attach(e.target.files); e.target.value = ''; }} />
           </label>
           <textarea
             id="q"
             ref={input}
             rows={1}
             value={text}
-            placeholder={listening ? 'Sun raha hoon…' : 'Ask Ashraf Trading'}
+            placeholder={listening ? 'Sun raha hoon…' : (activeCsv ? `${activeCsv.name} ke baare me poochho…` : 'Ask Ashraf Trading')}
             aria-label="Message"
             onChange={e => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 130) + 'px'; }}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
