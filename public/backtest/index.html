@@ -7,19 +7,34 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body { background: #0d1117; color: #e6edf3; padding: 12px; }
-    h1 { font-size: 18px; margin-bottom: 10px; }
+    h1 { font-size: 18px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .st-badge {
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: #1f3d2b; color: #3fb950; border: 1px solid #2ea043;
+    }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
     .tf-btn {
       padding: 7px 13px; border: 1px solid #30363d; border-radius: 6px;
       background: #161b22; color: #c9d1d9; cursor: pointer; font-weight: 600; font-size: 13px;
     }
     .tf-btn.active { background: #238636; border-color: #2ea043; color: #fff; }
+    .st-bar {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px;
+      padding: 7px 10px; background: #161b22; border: 1px solid #30363d; border-radius: 6px; font-size: 12px;
+    }
+    .st-bar label { display: inline-flex; align-items: center; gap: 4px; color: #c9d1d9; }
+    .st-bar input[type="number"] {
+      width: 54px; min-width: 0; flex: none; padding: 4px 6px; font-size: 12px; text-align: center;
+    }
+    .st-bar select { padding: 4px 6px; font-size: 12px; }
+    .st-hint { color: #8b949e; font-size: 11px; }
     input, select {
       padding: 8px 10px; border-radius: 6px; border: 1px solid #30363d;
       background: #161b22; color: #e6edf3; font-size: 14px;
     }
     input { flex: 1; min-width: 140px; }
-    .info { font-size: 12px; color: #8b949e; margin-bottom: 8px; }
+    .info { font-size: 12px; color: #8b949e; margin-bottom: 6px; }
+    .tap-hint { font-size: 11.5px; color: #58a6ff; margin-bottom: 8px; }
     .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #30363d; border-radius: 8px; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
     th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid #21262d; white-space: nowrap; }
@@ -27,10 +42,64 @@
     td:first-child { background: #0d1117; }
     th { background: #161b22; color: #58a6ff; cursor: pointer; user-select: none; }
     th:first-child { background: #161b22; z-index: 2; }
+    tbody tr[data-sym] { cursor: pointer; }
+    tbody tr[data-sym] td:first-child { color: #58a6ff; }
     tr:hover td { background: #161b22; }
     .pos { color: #3fb950; font-weight: 600; }
     .neg { color: #f85149; font-weight: 600; }
+    .muted { color: #8b949e; }
+    .open-tag {
+      display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px;
+      background: #1f3d2b; color: #3fb950; border: 1px solid #2ea043; font-weight: 700;
+    }
     .msg { padding: 20px; text-align: center; color: #8b949e; }
+
+    /* Modal Popup */
+    .modal-bg {
+      display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.78);
+      z-index: 100; padding: 12px; align-items: flex-start; justify-content: center; overflow-y: auto;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      width: 100%; max-width: 900px; background: #0d1117; border: 1px solid #30363d;
+      border-radius: 10px; overflow: hidden; margin: auto; box-shadow: 0 12px 36px rgba(0,0,0,0.6);
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 12px 14px; background: #161b22; border-bottom: 1px solid #30363d;
+    }
+    .modal-head h2 { font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .close-btn {
+      padding: 5px 11px; border: 1px solid #30363d; border-radius: 6px;
+      background: #21262d; color: #e6edf3; cursor: pointer; font-size: 14px; font-weight: 700;
+    }
+    .modal-body { padding: 12px 14px; }
+    .sum-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+      gap: 6px; margin-bottom: 10px;
+    }
+    .sum-box {
+      background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 7px 9px;
+    }
+    .sum-box small { display: block; font-size: 10.5px; color: #8b949e; }
+    .sum-box b { font-size: 13px; font-variant-numeric: tabular-nums; }
+    .m-btn {
+      padding: 5px 10px; border: 1px solid #30363d; border-radius: 6px;
+      background: #21262d; color: #e6edf3; cursor: pointer; font-size: 12px; font-weight: 600;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .m-btn.primary { background: #238636; border-color: #2ea043; color: #fff; }
+    .modal-note {
+      font-size: 11.5px; color: #8b949e; margin-bottom: 8px; line-height: 1.45;
+      background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 7px 9px;
+    }
+    .err-box {
+      font-size: 12.5px; color: #ffa198; background: #2d1418; border: 1px solid #6e232a;
+      border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; line-height: 1.5;
+    }
+    .modal table td:first-child, .modal table th:first-child { position: static; }
+    .sub { display: block; font-size: 10.5px; color: #8b949e; font-weight: 400; }
+
     @media (max-width: 600px) {
       body { padding: 10px 8px; }
       h1 { font-size: 16px; }
@@ -39,11 +108,13 @@
       .controls { gap: 6px; }
       .tf-btn { padding: 6px 10px; font-size: 12px; }
       input, select { font-size: 13px; padding: 7px 8px; }
+      .modal-bg { padding: 6px; }
+      .modal-body { padding: 10px; }
     }
   </style>
 </head>
 <body>
-  <h1>Supertrend Backtest Viewer</h1>
+  <h1>Supertrend Backtest Viewer <span class="st-badge" id="stBadge">ST (6, 1.5)</span></h1>
 
   <div class="controls" id="tfButtons">
     <button class="tf-btn active" data-tf="5m">5m</button>
@@ -51,6 +122,18 @@
     <button class="tf-btn" data-tf="1d">1d</button>
     <button class="tf-btn" data-tf="1wk">1wk</button>
     <button class="tf-btn" data-tf="1mo">1mo</button>
+  </div>
+
+  <div class="st-bar">
+    <label>Period: <input type="number" id="stPeriod" min="1" max="100" step="1" value="6" /></label>
+    <label>Mult: <input type="number" id="stMult" min="0.1" max="20" step="0.1" value="1.5" /></label>
+    <label>ATR:
+      <select id="stAtr">
+        <option value="sma" selected>SMA (Backtest script)</option>
+        <option value="rma">RMA (TradingView)</option>
+      </select>
+    </label>
+    <span class="st-hint">Summary table saved CSV se hai (ST 6, 1.5); stock popup is P/M/ATR se calculate hoga.</span>
   </div>
 
   <div class="controls">
@@ -64,6 +147,7 @@
   </div>
 
   <div class="info" id="info">Loading...</div>
+  <div class="tap-hint">Kisi bhi stock par tap/click karke saari Green Supertrend dates (Flip + High Break Entry + Exit) dekho.</div>
 
   <div class="table-wrap">
     <table>
@@ -84,16 +168,103 @@
     </table>
   </div>
 
+  <!-- Green Supertrend Dates Popup -->
+  <div class="modal-bg" id="modalBg" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="modalTitle">Stock Dates</h2>
+        <button type="button" class="close-btn" id="modalClose">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="sum-grid" id="modalSummary"></div>
+
+        <div class="st-bar" style="margin-bottom:8px;">
+          <label>P: <input type="number" id="mPeriod" min="1" max="100" step="1" value="6" /></label>
+          <label>M: <input type="number" id="mMult" min="0.1" max="20" step="0.1" value="1.5" /></label>
+          <label>ATR:
+            <select id="mAtr">
+              <option value="sma">SMA (Backtest)</option>
+              <option value="rma">RMA (TradingView)</option>
+            </select>
+          </label>
+          <button type="button" class="m-btn primary" id="mApply">Apply</button>
+          <button type="button" class="m-btn" id="mOrder">Newest First ↓</button>
+          <button type="button" class="m-btn" id="mRetry">↻ Retry Live</button>
+          <label class="m-btn" style="cursor:pointer;">
+            ⭳ Load CSV
+            <input type="file" id="mUpload" accept=".csv" hidden />
+          </label>
+          <button type="button" class="m-btn" id="mExport" style="display:none;">⬇ Export CSV</button>
+        </div>
+
+        <div class="modal-note" id="modalMeta">Loading...</div>
+        <div id="modalContent"></div>
+      </div>
+    </div>
+  </div>
+
   <script>
     let currentTF = "5m";
     let allRows = [];
+    let modalReqId = 0;
+    let activeSym = "";
+    let activeRow = null;
+    let newestFirst = true;
+    let lastEvents = [];
+    let lastMode = ""; // "ohlc" | "trades"
+    let uploadedCandles = null; // { sym, candles }
+    let uploadedTradesMap = null; // Map(sym -> rows)
+    const tradesCsvCache = {}; // tf -> { found, bySym }
+    const candleCache = {}; // "SYM|TF" -> candles
+
+    const TF_RANGE = {
+      "5m": "60d",
+      "15m": "60d",
+      "1d": "5y",
+      "1wk": "10y",
+      "1mo": "max"
+    };
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[ch]));
+    }
+
+    function fmtNum(v) {
+      return (v === null || v === undefined || Number.isNaN(v)) ? "—" : Number(v).toFixed(2);
+    }
+
+    function fmtPct(v) {
+      if (v === null || v === undefined || Number.isNaN(v)) return "—";
+      const n = Number(v);
+      return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+    }
 
     function parseCSV(text) {
       const lines = text.trim().split(/\r?\n/);
       if (lines.length < 2) return [];
-      const headers = lines[0].split(",").map(h => h.trim());
+      const splitLine = (line) => {
+        const out = [];
+        let cur = "", inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+            else inQ = !inQ;
+          } else if (ch === "," && !inQ) {
+            out.push(cur.trim());
+            cur = "";
+          } else {
+            cur += ch;
+          }
+        }
+        out.push(cur.trim());
+        return out;
+      };
+      const headers = splitLine(lines[0]).map(h => h.replace(/^\uFEFF/, "").trim());
       return lines.slice(1).filter(Boolean).map(line => {
-        const vals = line.split(",");
+        const vals = splitLine(line);
         const obj = {};
         headers.forEach((h, i) => obj[h] = (vals[i] || "").trim());
         return obj;
@@ -117,15 +288,16 @@
       }
 
       tbody.innerHTML = filtered.slice(0, 300).map(r => {
+        const sym = r.Symbol || "";
         const ret = parseFloat(r.Compounded_Return_Pct) || 0;
         const avg = parseFloat(r.Avg_Trade_Pct) || 0;
         return `
-          <tr>
-            <td>${r.Symbol || ""}</td>
-            <td>${r.Total_Trades || 0}</td>
-            <td>${r.Wins || 0}</td>
-            <td>${r.Losses || 0}</td>
-            <td>${r.Win_Rate_Pct || 0}%</td>
+          <tr data-sym="${esc(sym)}" title="${esc(sym)} ki Green Supertrend dates dekho">
+            <td>${esc(sym)}</td>
+            <td>${esc(r.Total_Trades || 0)}</td>
+            <td>${esc(r.Wins || 0)}</td>
+            <td>${esc(r.Losses || 0)}</td>
+            <td>${esc(r.Win_Rate_Pct || 0)}%</td>
             <td class="${ret >= 0 ? "pos" : "neg"}">${ret}%</td>
             <td class="${avg >= 0 ? "pos" : "neg"}">${avg}%</td>
           </tr>`;
@@ -139,7 +311,7 @@
       );
       document.getElementById("info").textContent = `Loading ${tf}...`;
       document.getElementById("tbody").innerHTML =
-        `<tr><td colspan="7" class="msg">Loading ${tf} data...</td></tr>`;
+        `<tr><td colspan="7" class="msg">Loading ${esc(tf)} data...</td></tr>`;
       try {
         const res = await fetch(`./${tf}_summary.csv?t=${Date.now()}`);
         if (!res.ok) throw new Error(`File not found: ${tf}_summary.csv`);
@@ -149,8 +321,519 @@
       } catch (err) {
         document.getElementById("info").textContent = `Error: ${err.message}`;
         document.getElementById("tbody").innerHTML =
-          `<tr><td colspan="7" class="msg">Data load nahi hua (${tf}_summary.csv)</td></tr>`;
+          `<tr><td colspan="7" class="msg">Data load nahi hua (${esc(tf)}_summary.csv)</td></tr>`;
       }
+    }
+
+    function formatIST(epochSec, isIntraday) {
+      const d = new Date(epochSec * 1000);
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false
+      }).formatToParts(d);
+      const m = {};
+      parts.forEach(p => m[p.type] = p.value);
+      const hh = m.hour === "24" ? "00" : m.hour;
+      return isIntraday ? `${m.year}-${m.month}-${m.day} ${hh}:${m.minute}` : `${m.year}-${m.month}-${m.day}`;
+    }
+
+    async function fetchWithTimeout(url, ms) {
+      const ctrl = new AbortController();
+      const id = setTimeout(() => ctrl.abort(), ms);
+      try {
+        return await fetch(url, { signal: ctrl.signal });
+      } finally {
+        clearTimeout(id);
+      }
+    }
+
+    async function tryTradesCSV(tf) {
+      if (tradesCsvCache[tf]) return tradesCsvCache[tf];
+      try {
+        const res = await fetchWithTimeout(`./${tf}_trades.csv?t=${Date.now()}`, 8000);
+        if (!res.ok) {
+          tradesCsvCache[tf] = { found: false, bySym: new Map() };
+          return tradesCsvCache[tf];
+        }
+        const text = await res.text();
+        if (/^\s*<!doctype|^\s*<html/i.test(text)) {
+          tradesCsvCache[tf] = { found: false, bySym: new Map() };
+          return tradesCsvCache[tf];
+        }
+        const rows = parseCSV(text);
+        const bySym = new Map();
+        for (const r of rows) {
+          const s = (r.Symbol || "").replace(/\.NS$/i, "").toUpperCase();
+          if (!s) continue;
+          if (!bySym.has(s)) bySym.set(s, []);
+          bySym.get(s).push(r);
+        }
+        tradesCsvCache[tf] = { found: bySym.size > 0, bySym };
+        return tradesCsvCache[tf];
+      } catch {
+        tradesCsvCache[tf] = { found: false, bySym: new Map() };
+        return tradesCsvCache[tf];
+      }
+    }
+
+    function parseYahooChart(json, isIntraday) {
+      const res = json && json.chart && json.chart.result && json.chart.result[0];
+      if (!res || !Array.isArray(res.timestamp)) {
+        const msg = json && json.chart && json.chart.error && json.chart.error.description;
+        throw new Error(msg || "Yahoo chart data khali mila.");
+      }
+      const q = (res.indicators && res.indicators.quote && res.indicators.quote[0]) || {};
+      const out = [];
+      for (let i = 0; i < res.timestamp.length; i++) {
+        const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
+        if (o == null || h == null || l == null || c == null) continue;
+        if ([o, h, l, c].some(x => Number.isNaN(Number(x)))) continue;
+        out.push({
+          t: formatIST(res.timestamp[i], isIntraday),
+          o: Number(o),
+          h: Number(h),
+          l: Number(l),
+          c: Number(c),
+          v: Number(q.volume?.[i] ?? 0)
+        });
+      }
+      if (!out.length) throw new Error("Koi valid candle nahi mili.");
+      return out;
+    }
+
+    async function fetchYahooCandles(sym, tf, force) {
+      const cleanSym = sym.replace(/\.NS$/i, "").toUpperCase();
+      const key = `${cleanSym}|${tf}`;
+      if (!force && candleCache[key]) return candleCache[key];
+
+      const ticker = `${encodeURIComponent(cleanSym)}.NS`;
+      const range = TF_RANGE[tf] || "5y";
+      const isIntraday = tf === "5m" || tf === "15m";
+      const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=${tf}&range=${range}&events=div%2Csplit`;
+
+      const attempts = [
+        async () => {
+          const r = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`, 12000);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return JSON.parse(await r.text());
+        },
+        async () => {
+          const r = await fetchWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(yahooUrl)}`, 12000);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const wrap = await r.json();
+          if (!wrap.contents) throw new Error("Empty proxy response");
+          return JSON.parse(wrap.contents);
+        },
+        async () => {
+          const r = await fetchWithTimeout(yahooUrl, 5000);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return await r.json();
+        }
+      ];
+
+      let lastErr = null;
+      for (const fn of attempts) {
+        try {
+          const json = await fn();
+          const candles = parseYahooChart(json, isIntraday);
+          candleCache[key] = candles;
+          return candles;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw new Error(`Live candle fetch fail (${lastErr ? lastErr.message : "timeout"}). Retry dabao ya CSV load karo.`);
+    }
+
+    /** Supertrend calculation supporting SMA (matching supertrend_fetcher.py) and RMA (TradingView). */
+    function calcSupertrendRows(candles, period, mult, atrMode) {
+      const p = Math.max(1, Math.round(Number(period) || 6));
+      const m = Math.max(0.1, Number(mult) || 1.5);
+      const n = candles.length;
+      if (n < p + 2) return [];
+
+      const tr = new Array(n);
+      tr[0] = candles[0].h - candles[0].l;
+      for (let i = 1; i < n; i++) {
+        const pc = candles[i - 1].c;
+        tr[i] = Math.max(
+          candles[i].h - candles[i].l,
+          Math.abs(candles[i].h - pc),
+          Math.abs(candles[i].l - pc)
+        );
+      }
+
+      const atr = new Array(n).fill(null);
+      if (atrMode === "rma") {
+        let sum = 0;
+        for (let i = 0; i < p; i++) sum += tr[i];
+        atr[p - 1] = sum / p;
+        for (let i = p; i < n; i++) {
+          atr[i] = (atr[i - 1] * (p - 1) + tr[i]) / p;
+        }
+      } else {
+        let roll = 0;
+        for (let i = 0; i < n; i++) {
+          roll += tr[i];
+          if (i >= p) roll -= tr[i - p];
+          if (i >= p - 1) atr[i] = roll / p;
+        }
+      }
+
+      const upper = new Array(n).fill(null);
+      const lower = new Array(n).fill(null);
+      const fUpper = new Array(n).fill(null);
+      const fLower = new Array(n).fill(null);
+      const trend = new Array(n).fill(1);
+      const st = new Array(n).fill(null);
+
+      for (let i = 0; i < n; i++) {
+        if (atr[i] !== null) {
+          const hl2 = (candles[i].h + candles[i].l) / 2;
+          upper[i] = hl2 + m * atr[i];
+          lower[i] = hl2 - m * atr[i];
+          fUpper[i] = upper[i];
+          fLower[i] = lower[i];
+        }
+      }
+
+      if (atrMode === "rma") {
+        const start = p - 1;
+        const hl2s = (candles[start].h + candles[start].l) / 2;
+        trend[start] = candles[start].c >= hl2s ? 1 : -1;
+        st[start] = trend[start] === 1 ? fLower[start] : fUpper[start];
+        for (let i = start + 1; i < n; i++) {
+          fUpper[i] = (upper[i] < fUpper[i - 1] || candles[i - 1].c > fUpper[i - 1]) ? upper[i] : fUpper[i - 1];
+          fLower[i] = (lower[i] > fLower[i - 1] || candles[i - 1].c < fLower[i - 1]) ? lower[i] : fLower[i - 1];
+          if (trend[i - 1] === 1 && candles[i].c < fLower[i]) trend[i] = -1;
+          else if (trend[i - 1] === -1 && candles[i].c > fUpper[i]) trend[i] = 1;
+          else trend[i] = trend[i - 1];
+          st[i] = trend[i] === 1 ? fLower[i] : fUpper[i];
+        }
+      } else {
+        for (let i = 1; i < n; i++) {
+          if (atr[i] === null || atr[i - 1] === null) continue;
+          fUpper[i] = (upper[i] < fUpper[i - 1] || candles[i - 1].c > fUpper[i - 1]) ? upper[i] : fUpper[i - 1];
+          fLower[i] = (lower[i] > fLower[i - 1] || candles[i - 1].c < fLower[i - 1]) ? lower[i] : fLower[i - 1];
+          if (trend[i - 1] === 1 && candles[i].c < fLower[i]) trend[i] = -1;
+          else if (trend[i - 1] === -1 && candles[i].c > fUpper[i]) trend[i] = 1;
+          else trend[i] = trend[i - 1];
+          st[i] = trend[i] === 1 ? fLower[i] : fUpper[i];
+        }
+      }
+
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        if (st[i] !== null) {
+          out.push({ ...candles[i], st: st[i], dir: trend[i] });
+        }
+      }
+      return out;
+    }
+
+    function extractGreenEvents(stRows) {
+      if (stRows.length < 2) return [];
+      const lastClose = stRows[stRows.length - 1].c;
+      const events = [];
+      let cur = null;
+
+      for (let i = 1; i < stRows.length; i++) {
+        const prev = stRows[i - 1];
+        const row = stRows[i];
+
+        if (cur) {
+          if (!cur.hbTriggered && row.h > cur.flipHigh) {
+            cur.hbTriggered = true;
+            cur.hbDate = row.t;
+            cur.hbPrice = Math.max(row.o, cur.flipHigh);
+          }
+          if (row.dir === -1) {
+            cur.exitDate = row.t;
+            cur.exitPrice = row.c;
+            cur.status = "CLOSED";
+            events.push(cur);
+            cur = null;
+          }
+        } else if (prev.dir === -1 && row.dir === 1) {
+          cur = {
+            idx: events.length + 1,
+            flipDate: row.t,
+            flipHigh: row.h,
+            flipClose: row.c,
+            flipST: row.st,
+            hbTriggered: false,
+            hbDate: null,
+            hbPrice: null,
+            exitDate: null,
+            exitPrice: null,
+            status: "OPEN"
+          };
+        }
+      }
+      if (cur) events.push(cur);
+
+      return events.map(ev => {
+        const endPrice = ev.status === "CLOSED" ? ev.exitPrice : lastClose;
+        const flipPnl = ev.flipClose > 0 ? ((endPrice - ev.flipClose) / ev.flipClose) * 100 : null;
+        const hbPnl = (ev.hbTriggered && ev.hbPrice > 0) ? ((endPrice - ev.hbPrice) / ev.hbPrice) * 100 : null;
+        return { ...ev, endPrice, flipPnl, hbPnl };
+      });
+    }
+
+    function renderSummaryStrip(row, extra) {
+      const box = document.getElementById("modalSummary");
+      const items = [];
+      if (row) {
+        items.push(["Summary Trades", row.Total_Trades || 0]);
+        items.push(["W / L", `${row.Wins || 0} / ${row.Losses || 0}`]);
+        items.push(["Summary Win %", `${row.Win_Rate_Pct || 0}%`]);
+        items.push(["Summary Return", `${row.Compounded_Return_Pct || 0}%`, parseFloat(row.Compounded_Return_Pct) >= 0]);
+      }
+      if (extra) {
+        extra.forEach(([k, v, pos]) => items.push([k, v, pos]));
+      }
+      box.innerHTML = items.map(([k, v, pos]) => {
+        const c = pos === true ? "pos" : pos === false ? "neg" : "";
+        return `<div class="sum-box"><small>${esc(k)}</small><b class="${c}">${esc(v)}</b></div>`;
+      }).join("");
+    }
+
+    function renderOhlcEvents(events, sourceText, p, m, atrMode, latestInfo) {
+      lastEvents = events;
+      lastMode = "ohlc";
+      const closedFlip = events.filter(e => e.status === "CLOSED" && e.flipPnl !== null);
+      const closedHb = events.filter(e => e.status === "CLOSED" && e.hbPnl !== null);
+      const compFlip = closedFlip.length ? (closedFlip.reduce((acc, e) => acc * (1 + e.flipPnl / 100), 1) - 1) * 100 : null;
+      const compHb = closedHb.length ? (closedHb.reduce((acc, e) => acc * (1 + e.hbPnl / 100), 1) - 1) * 100 : null;
+      const openCount = events.filter(e => e.status === "OPEN").length;
+      const hbCount = events.filter(e => e.hbTriggered).length;
+
+      renderSummaryStrip(activeRow, [
+        ["Green Flips", events.length],
+        ["High Breaks", hbCount],
+        ["Open Signal", openCount],
+        ["HB Ret (closed)", compHb === null ? "—" : fmtPct(compHb), compHb === null ? undefined : compHb >= 0],
+        ["Flip Ret (closed)", compFlip === null ? "—" : fmtPct(compFlip), compFlip === null ? undefined : compFlip >= 0]
+      ]);
+
+      document.getElementById("modalMeta").innerHTML =
+        `<b>Source:</b> ${esc(sourceText)} · <b>ST (${p}, ${m}) ${atrMode.toUpperCase()}</b> · ${esc(latestInfo)}<br>` +
+        `Rule: <b>Green Flip</b> = ST Red→Green | <b>High Break Entry</b> = baad ki candle ne Flip High break kiya (gap up par Open) | <b>Exit</b> = ST Red hone par Close.`;
+
+      const list = newestFirst ? [...events].reverse() : [...events];
+      const exportBtn = document.getElementById("mExport");
+      exportBtn.style.display = events.length ? "inline-flex" : "none";
+
+      if (!list.length) {
+        document.getElementById("modalContent").innerHTML =
+          `<div class="msg">Is range mein ST (${p}, ${m}) ka koi Green Flip signal nahi mila.</div>`;
+        return;
+      }
+
+      document.getElementById("modalContent").innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th style="text-align:left;">Green Flip Date</th>
+                <th style="text-align:left;">High Break Entry</th>
+                <th style="text-align:left;">Exit (Red)</th>
+                <th>HB PnL %</th>
+                <th>Flip PnL %</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(ev => {
+                const hbCell = ev.hbTriggered
+                  ? `${esc(ev.hbDate)}<span class="sub">@ ₹${fmtNum(ev.hbPrice)}</span>`
+                  : (ev.status === "OPEN" ? `<span class="muted">Waiting (&gt;₹${fmtNum(ev.flipHigh)})</span>` : `<span class="muted">No Break</span>`);
+                const exitCell = ev.status === "CLOSED"
+                  ? `${esc(ev.exitDate)}<span class="sub">@ ₹${fmtNum(ev.exitPrice)}</span>`
+                  : `<span class="open-tag">OPEN</span><span class="sub">LTP ₹${fmtNum(ev.endPrice)}</span>`;
+                const hbCls = ev.hbPnl === null ? "muted" : (ev.hbPnl >= 0 ? "pos" : "neg");
+                const flCls = ev.flipPnl === null ? "muted" : (ev.flipPnl >= 0 ? "pos" : "neg");
+                return `
+                  <tr>
+                    <td>${ev.idx}</td>
+                    <td style="text-align:left;">${esc(ev.flipDate)}<span class="sub">H ₹${fmtNum(ev.flipHigh)} · C ₹${fmtNum(ev.flipClose)} · ST ₹${fmtNum(ev.flipST)}</span></td>
+                    <td style="text-align:left;">${hbCell}</td>
+                    <td style="text-align:left;">${exitCell}</td>
+                    <td class="${hbCls}">${ev.hbPnl === null ? "—" : fmtPct(ev.hbPnl)}${ev.status === "OPEN" && ev.hbPnl !== null ? '<span class="sub">(open)</span>' : ""}</td>
+                    <td class="${flCls}">${ev.flipPnl === null ? "—" : fmtPct(ev.flipPnl)}${ev.status === "OPEN" && ev.flipPnl !== null ? '<span class="sub">(open)</span>' : ""}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    function renderTradesRows(rows, sourceText) {
+      lastEvents = rows;
+      lastMode = "trades";
+      const indexed = rows.map((r, i) => ({ ...r, _idx: i + 1 }));
+      const list = newestFirst ? [...indexed].reverse() : indexed;
+      renderSummaryStrip(activeRow, [["Loaded Trades", rows.length]]);
+      document.getElementById("modalMeta").innerHTML =
+        `<b>Source:</b> ${esc(sourceText)} · Exact saved trades (${esc(currentTF)}). High Break ke liye live fetch ya OHLC CSV use karo.`;
+      document.getElementById("mExport").style.display = rows.length ? "inline-flex" : "none";
+
+      document.getElementById("modalContent").innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th style="text-align:left;">Entry Date</th>
+                <th>Entry ₹</th>
+                <th style="text-align:left;">Exit Date</th>
+                <th>Exit ₹</th>
+                <th>PnL %</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(r => {
+                const pnl = parseFloat(r.PnL_Pct);
+                const cls = Number.isNaN(pnl) ? "muted" : (pnl >= 0 ? "pos" : "neg");
+                return `
+                  <tr>
+                    <td>${r._idx}</td>
+                    <td style="text-align:left;">${esc(r.Entry_Date || r.Green_Flip_Date || "—")}</td>
+                    <td>${esc(r.Entry_Price || "—")}</td>
+                    <td style="text-align:left;">${esc(r.Exit_Date || "—")}</td>
+                    <td>${esc(r.Exit_Price || "—")}</td>
+                    <td class="${cls}">${Number.isNaN(pnl) ? "—" : fmtPct(pnl)}</td>
+                    <td class="${r.Result === "WIN" ? "pos" : (r.Result === "LOSS" ? "neg" : "muted")}">${esc(r.Result || "—")}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    async function loadModalData(forceLive = false) {
+      if (!activeSym) return;
+      const reqId = ++modalReqId;
+      const p = Math.max(1, Math.round(Number(document.getElementById("mPeriod").value) || 6));
+      const m = Math.max(0.1, Number(document.getElementById("mMult").value) || 1.5);
+      const atrMode = document.getElementById("mAtr").value || "sma";
+
+      document.getElementById("mPeriod").value = p;
+      document.getElementById("mMult").value = m;
+      document.getElementById("stPeriod").value = p;
+      document.getElementById("stMult").value = m;
+      document.getElementById("stAtr").value = atrMode;
+      document.getElementById("stBadge").textContent = `ST (${p}, ${m})`;
+      document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="st-badge">${esc(currentTF)} · ST (${p}, ${m})</span>`;
+      document.getElementById("mExport").style.display = "none";
+
+      renderSummaryStrip(activeRow);
+
+      // 1) Uploaded candles for this stock
+      if (!forceLive && uploadedCandles && uploadedCandles.sym === activeSym) {
+        const stRows = calcSupertrendRows(uploadedCandles.candles, p, m, atrMode);
+        const events = extractGreenEvents(stRows);
+        const first = uploadedCandles.candles[0].t, last = uploadedCandles.candles[uploadedCandles.candles.length - 1].t;
+        renderOhlcEvents(events, "Uploaded OHLC CSV", p, m, atrMode, `${uploadedCandles.candles.length} candles (${first} → ${last})`);
+        return;
+      }
+
+      // 2) Uploaded trades CSV containing this stock
+      if (!forceLive && uploadedTradesMap && uploadedTradesMap.has(activeSym)) {
+        renderTradesRows(uploadedTradesMap.get(activeSym), "Uploaded trades CSV");
+        return;
+      }
+
+      // 3) Check pre-saved ./<tf>_trades.csv (if matching default 6,1.5 SMA and not forcing live recalculation)
+      const isDefaultST = (p === 6 && m === 1.5 && atrMode === "sma");
+      if (!forceLive && isDefaultST) {
+        const tc = await tryTradesCSV(currentTF);
+        if (reqId !== modalReqId) return;
+        if (tc.found && tc.bySym.has(activeSym)) {
+          renderTradesRows(tc.bySym.get(activeSym), `./${currentTF}_trades.csv`);
+          return;
+        }
+      }
+
+      // 4) Live fetch from Yahoo Finance chart API via fallback chain
+      document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) ka candle data la raha hoon…`;
+      document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(activeSym)} ${esc(currentTF)} candles…</div>`;
+
+      try {
+        const candles = await fetchYahooCandles(activeSym, currentTF, forceLive);
+        if (reqId !== modalReqId) return;
+        const stRows = calcSupertrendRows(candles, p, m, atrMode);
+        const events = extractGreenEvents(stRows);
+        const first = candles[0].t, last = candles[candles.length - 1].t;
+        const lastRow = stRows[stRows.length - 1];
+        const trendTxt = lastRow ? (lastRow.dir === 1 ? "BULLISH" : "BEARISH") : "—";
+        renderOhlcEvents(
+          events,
+          `Live Yahoo Finance (${currentTF})`,
+          p, m, atrMode,
+          `${candles.length} candles (${first} → ${last}) · Abhi: ${trendTxt}`
+        );
+      } catch (err) {
+        if (reqId !== modalReqId) return;
+        document.getElementById("modalMeta").textContent = "Live data nahi mil paya.";
+        document.getElementById("modalContent").innerHTML = `
+          <div class="err-box">
+            <b>${esc(err.message)}</b><br>
+            Free public proxy kabhi-kabhi busy/timeout hota hai. Upar <b>↻ Retry Live</b> dabao, ya <b>⭳ Load CSV</b> se Colab ka <code>backtest_trades.csv</code> / stock OHLC CSV upload karke turant saari dates dekh sakte ho.
+          </div>`;
+      }
+    }
+
+    function openStockModal(sym) {
+      activeSym = sym.toUpperCase();
+      activeRow = allRows.find(r => (r.Symbol || "").toUpperCase() === activeSym) || null;
+      document.getElementById("mPeriod").value = document.getElementById("stPeriod").value || 6;
+      document.getElementById("mMult").value = document.getElementById("stMult").value || 1.5;
+      document.getElementById("mAtr").value = document.getElementById("stAtr").value || "sma";
+      document.getElementById("modalBg").classList.add("open");
+      loadModalData(false);
+    }
+
+    function closeModal() {
+      modalReqId++;
+      document.getElementById("modalBg").classList.remove("open");
+    }
+
+    function exportModalCSV() {
+      if (!lastEvents.length) return;
+      let csv = "";
+      const p = document.getElementById("mPeriod").value;
+      const m = document.getElementById("mMult").value;
+      if (lastMode === "ohlc") {
+        const hdr = ["#", "Green_Flip_Date", "Flip_High", "Flip_Close", "Flip_ST", "High_Break_Date", "High_Break_Price", "Exit_Date", "Exit_Price", "Status", "HB_PnL_Pct", "Flip_PnL_Pct"];
+        csv = [hdr.join(",")].concat(lastEvents.map(ev => [
+          ev.idx, ev.flipDate, fmtNum(ev.flipHigh), fmtNum(ev.flipClose), fmtNum(ev.flipST),
+          ev.hbDate || "", ev.hbPrice ? fmtNum(ev.hbPrice) : "",
+          ev.exitDate || "", ev.exitPrice ? fmtNum(ev.exitPrice) : "",
+          ev.status, ev.hbPnl === null ? "" : ev.hbPnl.toFixed(2), ev.flipPnl === null ? "" : ev.flipPnl.toFixed(2)
+        ].join(","))).join("\n");
+      } else {
+        const hdr = ["Entry_Date", "Entry_Price", "Exit_Date", "Exit_Price", "PnL_Pct", "Result"];
+        csv = [hdr.join(",")].concat(lastEvents.map(r => hdr.map(h => r[h] ?? "").join(","))).join("\n");
+      }
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${activeSym}_${currentTF}_ST_${p}_${m}_dates.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    }
+
+    function syncTopST() {
+      const p = Math.max(1, Math.round(Number(document.getElementById("stPeriod").value) || 6));
+      const m = Math.max(0.1, Number(document.getElementById("stMult").value) || 1.5);
+      document.getElementById("stBadge").textContent = `ST (${p}, ${m})`;
     }
 
     document.getElementById("tfButtons").addEventListener("click", e => {
@@ -158,6 +841,80 @@
     });
     document.getElementById("search").addEventListener("input", render);
     document.getElementById("sortBy").addEventListener("change", render);
+    document.getElementById("stPeriod").addEventListener("change", syncTopST);
+    document.getElementById("stMult").addEventListener("change", syncTopST);
+
+    document.getElementById("tbody").addEventListener("click", e => {
+      const tr = e.target.closest("tr[data-sym]");
+      if (tr) openStockModal(tr.dataset.sym);
+    });
+
+    document.getElementById("modalClose").addEventListener("click", closeModal);
+    document.getElementById("modalBg").addEventListener("click", e => {
+      if (e.target.id === "modalBg") closeModal();
+    });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") closeModal();
+    });
+
+    document.getElementById("mApply").addEventListener("click", () => loadModalData(false));
+    document.getElementById("mRetry").addEventListener("click", () => loadModalData(true));
+    document.getElementById("mOrder").addEventListener("click", () => {
+      newestFirst = !newestFirst;
+      document.getElementById("mOrder").textContent = newestFirst ? "Newest First ↓" : "Oldest First ↑";
+      loadModalData(false);
+    });
+    document.getElementById("mExport").addEventListener("click", exportModalCSV);
+
+    document.getElementById("mUpload").addEventListener("change", async e => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      const text = await file.text();
+      const rows = parseCSV(text);
+      if (!rows.length) {
+        document.getElementById("modalMeta").textContent = "CSV khali ya galat format mein hai.";
+        return;
+      }
+      const cols = Object.keys(rows[0]).map(k => k.toLowerCase());
+      if (cols.includes("entry_date") && cols.includes("exit_date")) {
+        uploadedTradesMap = new Map();
+        for (const r of rows) {
+          const s = (r.Symbol || activeSym).replace(/\.NS$/i, "").toUpperCase();
+          if (!uploadedTradesMap.has(s)) uploadedTradesMap.set(s, []);
+          uploadedTradesMap.get(s).push(r);
+        }
+        uploadedCandles = null;
+        if (uploadedTradesMap.has(activeSym)) {
+          renderTradesRows(uploadedTradesMap.get(activeSym), `Uploaded CSV (${file.name})`);
+        } else {
+          document.getElementById("modalMeta").textContent = `Is CSV mein ${activeSym} ki trades nahi mili.`;
+        }
+      } else if (cols.includes("open") && cols.includes("high") && cols.includes("low") && cols.includes("close")) {
+        const pick = (r, name) => r[name] ?? r[name.toLowerCase()] ?? r[name.toUpperCase()];
+        const hasSym = cols.includes("symbol");
+        const matched = hasSym
+          ? rows.filter(r => (pick(r, "Symbol") || "").replace(/\.NS$/i, "").toUpperCase() === activeSym)
+          : rows;
+        const candles = matched.map(r => ({
+          t: pick(r, "Date") || pick(r, "Datetime") || "",
+          o: parseFloat(pick(r, "Open")),
+          h: parseFloat(pick(r, "High")),
+          l: parseFloat(pick(r, "Low")),
+          c: parseFloat(pick(r, "Close")),
+          v: parseFloat(pick(r, "Volume") || 0)
+        })).filter(c => c.t && !Number.isNaN(c.o) && !Number.isNaN(c.h) && !Number.isNaN(c.l) && !Number.isNaN(c.c));
+        candles.sort((a, b) => a.t.localeCompare(b.t));
+        if (!candles.length) {
+          document.getElementById("modalMeta").textContent = `Is CSV mein ${activeSym} ki OHLC candles nahi mili.`;
+          return;
+        }
+        uploadedCandles = { sym: activeSym, candles };
+        loadModalData(false);
+      } else {
+        document.getElementById("modalMeta").textContent = "CSV mein (Entry_Date, Exit_Date) ya (Date, Open, High, Low, Close) columns hone chahiye.";
+      }
+    });
 
     loadTF("5m");
   </script>
