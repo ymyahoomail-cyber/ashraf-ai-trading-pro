@@ -30,7 +30,23 @@ jobs:
             gh run list --workflow=run_backtest.yml --status=success --limit 30 --json databaseId -q '.[].databaseId' | while read RUN_ID; do
               if gh run download "$RUN_ID" -n "$ART_NAME" -D temp_bt 2>/dev/null; then
                 echo "Downloaded $ART_NAME from run $RUN_ID"
-                cp temp_bt/backtest_summary.csv "public/backtest/${TF}_summary.csv"
+                ls -lh temp_bt
+                if [ -f temp_bt/backtest_summary.csv ]; then
+                  cp temp_bt/backtest_summary.csv "public/backtest/${TF}_summary.csv"
+                fi
+                TRADES_FILE="$(find temp_bt -maxdepth 2 -type f -iname '*trades*.csv' -print -quit)"
+                if [ -n "$TRADES_FILE" ]; then
+                  BYTES=$(stat -c%s "$TRADES_FILE")
+                  if [ "$BYTES" -lt 95000000 ]; then
+                    cp "$TRADES_FILE" "public/backtest/${TF}_trades.csv"
+                    echo "Copied $TRADES_FILE -> public/backtest/${TF}_trades.csv ($BYTES bytes)"
+                    echo "Header: $(head -n 1 "$TRADES_FILE")"
+                  else
+                    echo "Skipped $TRADES_FILE ($BYTES bytes > 95 MB limit)"
+                  fi
+                else
+                  echo "No trades CSV found in $ART_NAME"
+                fi
                 break
               fi
             done
@@ -43,5 +59,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add public/backtest/*.csv
-          git diff --cached --quiet || git commit -m "Publish backtest summary CSVs for all timeframes"
+          git diff --cached --quiet || git commit -m "Publish backtest summary and trades CSVs for all timeframes"
           git push
