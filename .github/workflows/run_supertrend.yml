@@ -1,4 +1,4 @@
-Name: Run Supertrend Fetcher
+name: Run Supertrend Fetcher
 
 on:
   workflow_dispatch:
