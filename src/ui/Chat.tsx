@@ -53,6 +53,8 @@ export function Chat({
 }: {
   refreshSignal?: number;
   newChatSignal?: number;
+  chat?: any;
+  onChange?: any;
 }) {
   const [sessions, setSessions] = useState<ChatSession[]>(() => loadSessions());
   const [activeId, setActiveId] = useState<string>(() => sessions[0]?.id || uid('chat'));
@@ -62,6 +64,7 @@ export function Chat({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const activeSession = sessions.find(s => s.id === activeId) || sessions[0];
+  const messages = activeSession?.messages || [];
 
   useEffect(() => {
     try {
@@ -81,7 +84,7 @@ export function Chat({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeSession?.messages?.length, loading]);
+  }, [messages.length, loading]);
 
   async function sendQuery(rawText: string, forceRefresh = false) {
     const text = String(rawText || '').trim();
@@ -166,14 +169,61 @@ export function Chat({
   }
 
   return (
-    <div className="chat-wrap">
-      <div className="chat-messages">
-        {(activeSession?.messages || []).map(m => {
+    <div
+      className="chat-wrap"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        flex: 1,
+        minHeight: 'calc(100dvh - 64px)',
+        width: '100%',
+        maxWidth: 820,
+        margin: '0 auto',
+        padding: '12px 14px 16px',
+        boxSizing: 'border-box',
+        color: '#e3e3e3',
+      }}
+    >
+      <div
+        className="chat-messages"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          paddingBottom: 16,
+        }}
+      >
+        {messages.length === 0 && (
+          <div style={{ margin: 'auto', textAlign: 'center', opacity: 0.85, padding: '24px 8px' }}>
+            <h2 style={{ margin: '0 0 8px', fontSize: 22, color: '#fff' }}>Ashraf AI Trading</h2>
+            <p style={{ margin: 0, fontSize: 14, color: '#9aa0a6' }}>
+              Koi bhi stock ya screener query likho, jaise: "Thursday ko konsa stock 2% up huwa tha"
+            </p>
+          </div>
+        )}
+
+        {messages.map(m => {
           const k = safeKind(m);
+          const isUser = m.role === 'user';
           return (
-            <div key={m.id} className={`msg msg-${m.role} msg-kind-${k}`}>
+            <div
+              key={m.id}
+              className={`msg msg-${m.role} msg-kind-${k}`}
+              style={{
+                alignSelf: isUser ? 'flex-end' : 'flex-start',
+                maxWidth: '88%',
+                padding: '10px 14px',
+                borderRadius: 16,
+                background: isUser ? '#2b5278' : '#1e1f20',
+                color: '#f1f3f4',
+                fontSize: 15,
+                lineHeight: 1.5,
+              }}
+            >
               <div className="msg-text" style={{ whiteSpace: 'pre-wrap' }}>
-                {m.text || (loading && m.role === 'assistant' ? 'Scanning...' : '')}
+                {m.text || (loading && !isUser ? 'Scanning...' : '')}
               </div>
             </div>
           );
@@ -181,20 +231,65 @@ export function Chat({
         <div ref={bottomRef} />
       </div>
 
-      <form className="chat-form" onSubmit={handleSubmit}>
+      <form
+        className="chat-form"
+        onSubmit={handleSubmit}
+        style={{
+          display: 'flex',
+          gap: 8,
+          alignItems: 'center',
+          background: '#1e1f20',
+          border: '1px solid #3c4043',
+          borderRadius: 24,
+          padding: '8px 10px 8px 16px',
+        }}
+      >
         <input
           type="text"
           value={input}
           onChange={e => setInput(e.target.value)}
           placeholder="Ask Ashraf Trading..."
           disabled={loading}
+          style={{
+            flex: 1,
+            background: 'transparent',
+            border: 'none',
+            outline: 'none',
+            color: '#fff',
+            fontSize: 15,
+          }}
         />
         {loading ? (
-          <button type="button" onClick={() => abortRef.current?.abort()}>
+          <button
+            type="button"
+            onClick={() => abortRef.current?.abort()}
+            style={{
+              background: '#b3261e',
+              color: '#fff',
+              border: 'none',
+              borderRadius: 18,
+              padding: '8px 14px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
             Stop
           </button>
         ) : (
-          <button type="submit">Send</button>
+          <button
+            type="submit"
+            style={{
+              background: '#8ab4f8',
+              color: '#131314',
+              border: 'none',
+              borderRadius: 18,
+              padding: '8px 16px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Send
+          </button>
         )}
       </form>
     </div>
