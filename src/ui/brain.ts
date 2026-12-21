@@ -14,6 +14,22 @@ const HELP = /^(hi|hello|hey|namaste|help|madad|kya kar sakte ho|what can you do
 const RUN = /^(haan|han|ha|yes|ok|okay|run|run scan|scan|scan karo|chalao|chalu karo|हाँ|हां)[\s!.]*$/i;
 const SHOW = /\b(chart|price|bhav|quote|ohlc|ohlcv|history|data)\b|चार्ट|भाव/i;
 const HAS_PATTERN_WORDS = /\b(candle|candles|red|green|lal|hari|doji|hammer|engulf\w*|pattern|scan|inside|outside|pinbar|marubozu|setup|kitni baar|kya hua)\b|कैंडल|लाल|हरी|पैटर्न/i;
+const PATTERN_ATTEMPT_RE = /\b(bullish|bearish|reversal|shooting\s*star|morning\s*star|evening\s*star|gap\s*(?:up|down)|higher\s*high|lower\s*low|rule|strategy)\b/i;
+
+/** Conversational Hindi/Hinglish phrases asking to open/find a stock. */
+const OPEN_STOCK_RE = /\b(chart|price|bhav|quote|ohlc|ohlcv|history|data|open|khol|kholo|nikal|nikalo|dikha|dikhao|dekhna|dekho|search|find|dhund|dhundo|bata|batao|bataiye|lagao|laga\s*do|naam\s+ka\s+stock|naam\s+ka\s+share|stock\s+hai|share\s+hai|ke\s+bare|ke\s+baare|about|info|detail|details)\b|चार्ट|भाव|खोलो|निकालो|दिखाओ|बताओ/i;
+
+/** Screener-condition words (kept separate so bare "stock"/"naam" doesn't dump 30 stocks). */
+const SCREENER_FILTER_RE = /\b(kitne|kaun|konsa|kaunsa|top|gainers?|losers?|breakout|breakdown|screener|screen|aaj|kal|today|yesterday|prev\s+high|previous\s+high|day\s+high|near\s+high|20d|20\s*day|3m|drawdown|gir|gira|gire|fall|drop|down|badha|upar|monday|tuesday|wednesday|thursday|friday|list|compare|vs|versus|all\s+stocks|sab\s+stocks|sabhi\s+stocks|saare\s+stocks)\b|%|कितने|कौन|कौनसा|आज|कल/i;
+
+/** Indicator / fundamental / advisory questions that should go to AI chat instead of only opening a chart. */
+const CHAT_QUESTION_RE = /\b(rsi|ema|sma|macd|vwap|supertrend|news|fundamental|dividend|result|earnings|bonus|split|pe\s+ratio|p\/e|market\s*cap|target|support|resistance|stop\s*loss|buy|sell|hold|kharid|bech|kaisa\s+hai|kyu|kyun|why|compare|versus|vs|sector\s+ke\s+stocks|profit|loss|revenue|debt|ipo)\b/i;
+
+const ALL_STOCKS_RE = /\b(all|sab|sabhi|saare|list)\b/i;
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /** Common brand / renamed-company aliases -> NSE/BSE ticker. */
 const ALIASES: [RegExp, string, string][] = [
@@ -105,11 +121,31 @@ const SCREEN_KEYWORDS = [
   'tuesday', 'wednesday', 'thursday', '%'
 ];
 
+const STRICT_SCREEN_KEYWORDS = [
+  'stocks', 'kitne', 'kaun', 'konsa', 'kaunsa', 'list', 'sector',
+  'high', 'low', 'top', 'gainer', 'loser', 'breakout', 'breakdown',
+  'hammer', 'doji', 'shooting', 'star', 'marubozu', 'green', 'red',
+  'pattern', 'candle', 'screen', 'screener', 'scan', 'aaj', 'badha',
+  'gir', 'gira', 'fall', 'drop', 'drawdown', 'friday', 'monday',
+  'tuesday', 'wednesday', 'thursday', '%'
+];
+
+const SECTOR_RULES: [RegExp, string[]][] = [
+  [/\b(it\s+sector|it\s+stocks?|software|tech\s+stocks?)\b/i, ['TCS', 'INFY', 'WIPRO', 'HCLTECH', 'TECHM']],
+  [/\b(bank\s+sector|banks?|banking)\b/i, ['SBIN', 'HDFCBANK', 'ICICIBANK', 'AXISBANK', 'KOTAKBANK', 'INDUSINDBK', 'PNB', 'BANKBARODA', 'YESBANK']],
+  [/\b(pharma|healthcare|medicine)\b/i, ['SUNPHARMA', 'CIPLA']],
+  [/\b(energy|oil|gas|power|coal)\b/i, ['RELIANCE', 'ONGC', 'NTPC', 'POWERGRID', 'COALINDIA']],
+  [/\b(rail|railway|railways)\b/i, ['IRCTC', 'IRFC', 'RVNL']],
+  [/\b(fmcg|consumer)\b/i, ['ITC', 'HINDUNILVR']],
+];
+
 const MARKET_WIDE_RE = /\b(konsa|kaunsa|kaun\s*sa|kitne|top\s+gainer|top\s+loser|gainers?|losers?|breakout|breakdown|screener|monday|tuesday|wednesday|thursday|friday)\b|%/i;
 
 export function isScreenerQuery(text: string): boolean {
   const q = text.toLowerCase();
-  return SCREEN_KEYWORDS.some(k => q.includes(k));
+  if (SCREENER_FILTER_RE.test(q) || MARKET_WIDE_RE.test(q)) return true;
+  if (STRICT_SCREEN_KEYWORDS.some(k => q.includes(k))) return true;
+  return false;
 }
 
 export function filterScreenItems(
@@ -134,6 +170,15 @@ export function filterScreenItems(
   if (wantsDoji) patterns.push('doji');
   if (wantsStar) patterns.push('shootingStar');
   if (wantsMarubozu) patterns.push('marubozu');
+
+  // If the user named a single specific stock present in the screener cache, return just that stock.
+  const isMultiScreenAsk = /\b(kitne|kaun|konsa|kaunsa|top|gainers?|losers?|list|all\s+stocks|sab\s+stocks|sabhi|saare)\b|sector/i.test(q);
+  if (!isMultiScreenAsk && !patterns.length) {
+    const directMatches = items.filter(x => new RegExp(`\\b${escapeRe(x.symbol)}\\b`, 'i').test(query));
+    if (directMatches.length === 1) {
+      return { label: `Stock match (${directMatches[0].symbol})`, rows: directMatches };
+    }
+  }
 
   let rows = items.slice();
   let label = 'All screened stocks';
@@ -179,6 +224,13 @@ export function filterScreenItems(
   } else if (q.includes('gainer') || q.includes('up') || q.includes('green')) {
     rows = rows.filter(x => x.changePct > 0).sort((a, b) => b.changePct - a.changePct);
     label = 'Top gainers';
+  } else {
+    const sectorHit = SECTOR_RULES.find(([re]) => re.test(query));
+    if (sectorHit) {
+      const allowed = new Set(sectorHit[1]);
+      rows = rows.filter(x => allowed.has(x.symbol.toUpperCase()));
+      label = `Sector filter (${sectorHit[1].join(', ')})`;
+    }
   }
 
   return { label, rows };
@@ -246,12 +298,21 @@ export async function runBrainQuery(
     pat: r.patterns,
   }));
 
-  const promptForAI = [
-    `User question: ${cleanQuery}`,
-    `Filter: ${label} | Date: ${items[0]?.date || 'latest'} | Matched: ${rows.length}/${items.length}`,
-    `Data: ${JSON.stringify(compactRows)}`,
-    'Reply in simple Hindi/English hybrid plain text (no ** or `). Always list exact stock names and count first.',
-  ].join('\n');
+  const isUnfiltered = label === 'All screened stocks' && !ALL_STOCKS_RE.test(cleanQuery);
+
+  const promptForAI = isUnfiltered
+    ? [
+        `User question: ${cleanQuery}`,
+        `Note: Live screener cache currently has ${items.length} stocks (${items.map(r => r.symbol).join(', ')}). Do NOT dump all ${items.length} stocks or write "Matched stocks count: ${items.length}" if the user asked about a specific stock not listed here.`,
+        `Data: ${JSON.stringify(compactRows)}`,
+        'Reply in simple Hindi/English hybrid plain text (no ** or `). Answer directly and concisely.',
+      ].join('\n')
+    : [
+        `User question: ${cleanQuery}`,
+        `Filter: ${label} | Date: ${items[0]?.date || 'latest'} | Matched: ${rows.length}/${items.length}`,
+        `Data: ${JSON.stringify(compactRows)}`,
+        'Reply in simple Hindi/English hybrid plain text (no ** or `). Always list exact stock names and count first.',
+      ].join('\n');
 
   return {
     mode: 'screen',
@@ -259,7 +320,9 @@ export async function runBrainQuery(
     matched: rows,
     totalCount: items.length,
     updatedAt,
-    summary,
+    summary: isUnfiltered
+      ? `Screener mein abhi ${items.length} stocks cached hain.`
+      : summary,
     promptForAI,
   };
 }
@@ -275,7 +338,10 @@ export async function askAIScreener(query: string, opts: RespondOptions = {}): P
       const brain = await runBrainQuery(cleanQuery, { refresh: opts.refresh });
       fallbackSummary = brain.summary;
       finalUserPrompt = brain.promptForAI;
-      if (brain.matched.length > 0) {
+      const showChips =
+        brain.matched.length > 0 &&
+        (brain.matched.length < brain.totalCount || ALL_STOCKS_RE.test(cleanQuery));
+      if (showChips) {
         matchedChips = '\n' + brain.matched.slice(0, 8).map(r => `[[📈 ${r.symbol}|${r.symbol}]]`).join(' ');
       }
       opts.onChunk?.(fallbackSummary + matchedChips);
@@ -286,7 +352,7 @@ export async function askAIScreener(query: string, opts: RespondOptions = {}): P
 
   const systemPrompt =
     opts.system ||
-    'You are Ashraf AI Trading Pro assistant. Reply in simple Hindi/English hybrid plain text without markdown symbols. Always state count and exact stock names when screener data is given.';
+    'You are Ashraf AI Trading Pro assistant. Reply in simple Hindi/English hybrid plain text without markdown symbols. Always state count and exact stock names when filtered screener data is given; never dump all stocks when a specific stock is missing from the screener cache.';
 
   try {
     const res = await fetch('/api/ai', {
@@ -353,6 +419,10 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   const explicitTf = detectTf(t);
   const explicitYears = detectYears(t);
   const wantsPattern = HAS_PATTERN_WORDS.test(t);
+  const looksLikePatternAttempt = wantsPattern || PATTERN_ATTEMPT_RE.test(t);
+  const isScreenerFilter = SCREENER_FILTER_RE.test(t);
+  const isChatQuestion = CHAT_QUESTION_RE.test(t);
+  const wordCount = t.split(/\s+/).filter(Boolean).length;
 
   if (HELP.test(t)) return make(context, { kind: 'help' });
   if (RUN.test(t)) return has && context.symbol
@@ -376,9 +446,15 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   }
 
   const hits = findSymbols(t, known);
+  const seenSyms = new Set<string>();
+  const uniqueHits = hits.filter(h => {
+    if (seenSyms.has(h.symbol)) return false;
+    seenSyms.add(h.symbol);
+    return true;
+  });
 
   // Market-wide screener query (e.g. "Thursday ko konsa stock 2% up huwa tha") -> route to AI Screener
-  if (MARKET_WIDE_RE.test(t) && hits.length === 0) {
+  if (MARKET_WIDE_RE.test(t) && uniqueHits.length === 0) {
     return make(context, { kind: 'text', text: '', askAI: t });
   }
 
@@ -386,23 +462,43 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
     .replace(/\b(nse|bse|stock|stocks|share|shares|chart|price|ohlc|ohlcv|history|data|weekly|daily|monthly|yearly|last|pichhle|pichle|year|years|yr|yrs|saal|ka|ki|ke|dikhao|batao|chahiye|de|do|show|all|sab|sara|sare|saare|limited|ltd|\d+)\b/g, '')
     .replace(/\s+/g, ' ').trim();
 
-  // Multiple shares matched (e.g. "Adani")
-  if (hits.length > 1 && cleaned === hits[0].match && !wantsPattern) {
-    const list = hits.map(h => h.symbol).join(', ');
+  // Multiple shares matched (e.g. "Adani" or "Tata ka share nikal do")
+  if (
+    uniqueHits.length > 1 &&
+    !wantsPattern &&
+    !isScreenerFilter &&
+    !isChatQuestion &&
+    (cleaned === hits[0].match || OPEN_STOCK_RE.test(t))
+  ) {
+    const list = uniqueHits.map(h => h.symbol).join(', ');
     return make(context, {
       kind: 'text',
-      text: `${hits.length} shares mile:\n${list}\n\nInme se kisi ek ka naam/symbol likho (jaise "${hits[0].symbol} weekly chart").`,
+      text: `${uniqueHits.length} shares mile:\n${list}\n\nInme se kisi ek ka naam/symbol likho (jaise "${uniqueHits[0].symbol} weekly chart").`,
     });
   }
 
-  const sym = hits[0] ?? null;
-  const bare = sym && cleaned === sym.match;
-  const ticker = /^[A-Z][A-Z0-9&-]{1,19}$/.test(t) && !RUN.test(t);
-  if ((bare || ticker) && !wantsPattern) {
+  const sym = uniqueHits[0] ?? null;
+  const bare = Boolean(sym && cleaned === sym.match);
+  const ticker = /^[A-Z][A-Z0-9&-]{1,19}$/.test(t) && !RUN.test(t) && !(isScreenerFilter && !sym);
+  const conversationalStock = Boolean(
+    sym &&
+    uniqueHits.length === 1 &&
+    !wantsPattern &&
+    !isScreenerFilter &&
+    !isChatQuestion &&
+    (bare || SHOW.test(t) || explicitTf || explicitYears || OPEN_STOCK_RE.test(t) || wordCount <= 10)
+  );
+
+  if ((bare || ticker || conversationalStock) && !wantsPattern) {
+    const clearPattern =
+      SHOW.test(t) ||
+      Boolean(explicitTf) ||
+      Boolean(explicitYears) ||
+      (!bare && !ticker && OPEN_STOCK_RE.test(t));
     const q = {
-      ...onStock(context, bare ? sym!.symbol : t.replace(/-EQ$/, ''), sym?.exchange ?? context.exchange, metas, explicitTf),
+      ...onStock(context, sym ? sym.symbol : t.replace(/-EQ$/, ''), sym?.exchange ?? context.exchange, metas, explicitTf),
       years: explicitYears ?? context.years,
-      pattern: SHOW.test(t) || explicitTf || explicitYears ? undefined : context.pattern,
+      pattern: clearPattern ? undefined : context.pattern,
     };
     return make(q, { kind: 'stock', query: q });
   }
@@ -423,17 +519,36 @@ export function respond(input: string, context: Query, hasRun: boolean, metas: D
   if (explicitYears) q = { ...q, years: explicitYears };
   if (q.symbol !== context.symbol) q = onStock(q, q.symbol, q.exchange, metas, explicitTf);
 
-  const notes = [...new Set(p.assumptions)], warnings = p.questions;
+  const notes = [...new Set(p.assumptions)];
+  const warnings = looksLikePatternAttempt
+    ? p.questions
+    : p.questions.filter(w => !/measurable rules|Rule Builder/i.test(w));
   const changed = JSON.stringify(q.pattern) !== JSON.stringify(context.pattern);
   const understood = p.changes.length > 0;
+
+  // Fallback: if parser found a stock symbol (or user repeated the active symbol) in a normal sentence, open it directly.
+  const mentionedCtxSym = Boolean(
+    context.symbol &&
+    new RegExp(`\\b${escapeRe(context.symbol)}\\b`, 'i').test(t)
+  );
+  if (
+    !wantsPattern &&
+    !isScreenerFilter &&
+    !isChatQuestion &&
+    ((q.symbol && q.symbol !== context.symbol) || mentionedCtxSym) &&
+    (SHOW.test(t) || OPEN_STOCK_RE.test(t) || wordCount <= 10)
+  ) {
+    const sq = { ...q, pattern: undefined };
+    return make(sq, { kind: 'stock', query: sq, warnings: warnings.length ? warnings : undefined });
+  }
 
   if (!understood) {
     if (SHOW.test(t) && q.symbol && !wantsPattern) return make({ ...q, pattern: undefined }, { kind: 'stock', query: { ...q, pattern: undefined } });
     return make(context, { kind: 'text', warnings: warnings.length ? warnings : undefined, askAI: t });
   }
   if (!q.pattern?.setup.length || (SHOW.test(t) && !wantsPattern)) {
-    if (q.symbol) return make({ ...q, pattern: undefined }, { kind: 'stock', query: { ...q, pattern: undefined }, warnings });
-    return make(context, { kind: 'text', text: p.changes.join(' · ') + '. Ab stock ka naam ya pattern batayiye.', warnings });
+    if (q.symbol) return make({ ...q, pattern: undefined }, { kind: 'stock', query: { ...q, pattern: undefined }, warnings: warnings.length ? warnings : undefined });
+    return make(context, { kind: 'text', text: p.changes.join(' · ') + '. Ab stock ka naam ya pattern batayiye.', warnings: warnings.length ? warnings : undefined });
   }
 
   // A brand-new pattern is shown for confirmation first. Follow-ups on an already-run analysis run straight away.
