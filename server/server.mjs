@@ -373,7 +373,7 @@ export function createApp(env = process.env) {
       if (!globalThis.__screenCache) globalThis.__screenCache = { at: 0, items: [] };
       const cache = globalThis.__screenCache;
       if (!force && cache.items.length && Date.now() - cache.at < 10 * 60000) {
-        return json(res, 200, { cached: true, updatedAt: istString(cache.at), count: cache.items.length, items: cache.items });
+        return json(res, 200, { cached: true, updatedAt: istString(cache.at), window: '3mo_daily', count: cache.items.length, items: cache.items });
       }
       const fetchOne = async sym => {
         const ySym = encodeURIComponent(sym + '.NS');
@@ -395,6 +395,8 @@ export function createApp(env = process.env) {
           const last = bars[bars.length - 1], prev = bars[bars.length - 2];
           const prev20 = bars.slice(-21, -1);
           const hi20 = Math.max(...prev20.map(b => b.h)), lo20 = Math.min(...prev20.map(b => b.l));
+          const high3m = Math.max(...bars.map(b => b.h));
+          const drawdown3mPct = high3m ? +(((last.c - high3m) / high3m) * 100).toFixed(2) : 0;
           const chg = prev.c ? +(((last.c - prev.c) / prev.c) * 100).toFixed(2) : 0;
           const fromDayHigh = last.h ? +(((last.c - last.h) / last.h) * 100).toFixed(2) : 0;
           const range = last.h - last.l, body = Math.abs(last.c - last.o);
@@ -409,7 +411,8 @@ export function createApp(env = process.env) {
           }
           return {
             symbol: sym, date: last.t, o: +last.o.toFixed(2), h: +last.h.toFixed(2), l: +last.l.toFixed(2), c: +last.c.toFixed(2),
-            prevClose: +prev.c.toFixed(2), changePct: chg, fromDayHighPct: fromDayHigh,
+            prevClose: +prev.c.toFixed(2), changePct: chg, fromDayHighPct: fromDayHigh, nearDayHigh: fromDayHigh >= -0.5,
+            high3m: +high3m.toFixed(2), drawdown3mPct,
             brokePrevHigh: last.h > prev.h, brokePrevLow: last.l < prev.l,
             breakout20d: last.c > hi20, breakdown20d: last.c < lo20,
             patterns,
@@ -422,7 +425,7 @@ export function createApp(env = process.env) {
         for (const x of batch) if (x) items.push(x);
       }
       cache.at = Date.now(); cache.items = items;
-      return json(res, 200, { cached: false, updatedAt: istString(cache.at), count: items.length, items });
+      return json(res, 200, { cached: false, updatedAt: istString(cache.at), window: '3mo_daily', count: items.length, items });
     }
     throw fail(404, 'Unknown request');
   }
