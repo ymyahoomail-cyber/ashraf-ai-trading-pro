@@ -1,4 +1,4 @@
-name: Run Supertrend Fetcher
+Name: Run Supertrend Fetcher
 
 on:
   workflow_dispatch:
@@ -49,6 +49,8 @@ jobs:
 
       - name: Run Supertrend fetcher
         working-directory: python
+        env:
+          YF_AUTO_ADJUST: "0"
         run: python supertrend_fetcher.py "${{ matrix.tf }}" "${{ matrix.period }}"
 
       - name: Upload CSV results
