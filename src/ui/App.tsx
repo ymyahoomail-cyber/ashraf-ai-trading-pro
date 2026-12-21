@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AppSettings, Chat as ChatT, DatasetMeta, Query, defaultQuery, defaultSettings } from '../types';
 import { db, HistoryItem } from '../data/db';
 import { getStatus, Status } from '../data/angel';
@@ -12,6 +12,31 @@ const NAV: [Page|'new'|'backtest', string, string][] = [['new', '＋', 'New Chat
 const BACKTEST_URL = 'https://ymyahoomail-cyber.github.io/ashraf-ai-trading-pro/backtest/';
 
 const newChat = (s: AppSettings, from?: Query): ChatT => ({ id: uid(), title: 'New chat', updatedAt: Date.now(), hasRun: false, messages: [], context: from ?? { ...defaultQuery(), settings: { horizon: s.horizon, sidewaysPct: s.sidewaysPct, overlap: s.overlap } } });
+
+class ErrorBoundary extends Component<{ children: React.ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ padding: 16, color: '#f8fafc', background: '#131314', minHeight: '100vh', fontFamily: 'sans-serif' }}>
+          <h3 style={{ marginTop: 0 }}>UI Error</h3>
+          <pre style={{ whiteSpace: 'pre-wrap', color: '#fca5a5' }}>
+            {this.state.error.message || String(this.state.error)}
+          </pre>
+          <button type="button" onClick={() => this.setState({ error: null })} style={{ padding: '8px 14px' }}>
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const hash = /#angel=([\w-]+)/.exec(location.hash)?.[1] ?? '';
@@ -97,59 +122,61 @@ export default function App() {
   const setSettings = (s: AppSettings) => { setSettingsState(s); db.putSettings(s).catch(() => {}); };
 
   return (
-    <Ctx.Provider value={{ metas, refreshData, settings, setSettings, theme, status, refreshStatus, go }}>
-      <div className={'shell' + (menu ? ' menu-open' : '')}>
-        <div className="scrim" onClick={() => setMenu(false)} />
-        <aside aria-label="Menu">
-          <div className="brand">Ashraf <span>Trading</span></div>
-          {NAV.map(([k, icon, label]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => k === 'new' ? startChat() : go(k)}><i aria-hidden="true">{icon}</i>{label}</button>)}
-          {!!chats.length && <div className="recent"><small>Recent</small>{chats.slice(0, 8).map(c => <button key={c.id} className={c.id === chat.id && view === 'chat' ? 'on' : ''} onClick={() => open(c.id)}>{c.title}</button>)}</div>}
-        </aside>
-        <div className="main">
-          <header className="gem-header">
-            <button className="icon" id="menu" aria-label="Open menu" onClick={() => setMenu(true)}>
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 9h16M4 15h11" /></svg>
-            </button>
-            <button className="brand-btn" onClick={() => go('angel')} aria-label="Ashraf Trading data source">
-              <span>Ashraf Trading</span>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
-              {status.connected && <i className="dot on" title="Angel One connected" />}
-              {!status.connected && status.expired && <i className="dot warn" title="Angel One expired" />}
-            </button>
-            <div className="spacer" />
-            <button className="icon" id="newchat" aria-label="New chat" onClick={() => startChat()}>
-              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6" />
-                <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-              </svg>
-            </button>
-            <button className="icon" aria-label="More options" onClick={() => setMenu(true)}>
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
-            </button>
-          </header>
-          {error && <div className="note bad" role="alert">{error}</div>}
-          {update && <div className="toast">New version ready <button className="primary" onClick={() => { flush(); navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); update.postMessage('activate'); }}>Update</button></div>}
-          {view === 'chat' ? <Chat key={chat.id} chat={chat} onChange={changeChat} /> : view === 'backtest' ? (
-            <main className="page" key="backtest" style={{ padding: 0, display: 'flex', flexDirection: 'column', flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', gap: 8 }}>
-                <strong>Supertrend Backtest Viewer</strong>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <a href={BACKTEST_URL} target="_blank" rel="noopener noreferrer" style={{ padding: '6px 10px', borderRadius: 8, background: '#26272b', color: '#fff', textDecoration: 'none', fontSize: 13 }}>Full Screen ↗</a>
-                  <button onClick={() => go('chat')}>← Chat</button>
+    <ErrorBoundary>
+      <Ctx.Provider value={{ metas, refreshData, settings, setSettings, theme, status, refreshStatus, go }}>
+        <div className={'shell' + (menu ? ' menu-open' : '')}>
+          <div className="scrim" onClick={() => setMenu(false)} />
+          <aside aria-label="Menu">
+            <div className="brand">Ashraf <span>Trading</span></div>
+            {NAV.map(([k, icon, label]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => k === 'new' ? startChat() : go(k)}><i aria-hidden="true">{icon}</i>{label}</button>)}
+            {!!chats.length && <div className="recent"><small>Recent</small>{chats.slice(0, 8).map(c => <button key={c.id} className={c.id === chat.id && view === 'chat' ? 'on' : ''} onClick={() => open(c.id)}>{c.title}</button>)}</div>}
+          </aside>
+          <div className="main">
+            <header className="gem-header">
+              <button className="icon" id="menu" aria-label="Open menu" onClick={() => setMenu(true)}>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 9h16M4 15h11" /></svg>
+              </button>
+              <button className="brand-btn" onClick={() => go('angel')} aria-label="Ashraf Trading data source">
+                <span>Ashraf Trading</span>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+                {status.connected && <i className="dot on" title="Angel One connected" />}
+                {!status.connected && status.expired && <i className="dot warn" title="Angel One expired" />}
+              </button>
+              <div className="spacer" />
+              <button className="icon" id="newchat" aria-label="New chat" onClick={() => startChat()}>
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6" />
+                  <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                </svg>
+              </button>
+              <button className="icon" aria-label="More options" onClick={() => setMenu(true)}>
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+              </button>
+            </header>
+            {error && <div className="note bad" role="alert">{error}</div>}
+            {update && <div className="toast">New version ready <button className="primary" onClick={() => { flush(); navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); update.postMessage('activate'); }}>Update</button></div>}
+            {view === 'chat' ? <Chat key={chat.id} chat={chat} onChange={changeChat} /> : view === 'backtest' ? (
+              <main className="page" key="backtest" style={{ padding: 0, display: 'flex', flexDirection: 'column', flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', gap: 8 }}>
+                  <strong>Supertrend Backtest Viewer</strong>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <a href={BACKTEST_URL} target="_blank" rel="noopener noreferrer" style={{ padding: '6px 10px', borderRadius: 8, background: '#26272b', color: '#fff', textDecoration: 'none', fontSize: 13 }}>Full Screen ↗</a>
+                    <button onClick={() => go('chat')}>← Chat</button>
+                  </div>
                 </div>
-              </div>
-              <iframe src={BACKTEST_URL} title="Supertrend Backtest Viewer" style={{ width: '100%', flex: 1, minHeight: '78vh', border: 'none', background: '#0b0e14' }} />
-            </main>
-          ) : <main className="page" key={view}><Suspense fallback={<div className="skeleton tall" />}>
-            {view === 'history' && <ChatHistory chats={[...chats].sort((a, b) => b.updatedAt - a.updatedAt)} current={chat.id} open={open} rename={rename} remove={remove} />}
-            {view === 'saved' && <Saved reopen={reopen} />}
-            {view === 'angel' && <Angel result={hash} />}
-            {view === 'data' && <MarketData openStock={openStock} />}
-            {view === 'settings' && <SettingsPage />}
-            <button className="wide" onClick={() => go('chat')}>← Back to chat</button>
-          </Suspense></main>}
+                <iframe src={BACKTEST_URL} title="Supertrend Backtest Viewer" style={{ width: '100%', flex: 1, minHeight: '78vh', border: 'none', background: '#0b0e14' }} />
+              </main>
+            ) : <main className="page" key={view}><Suspense fallback={<div className="skeleton tall" />}>
+              {view === 'history' && <ChatHistory chats={[...chats].sort((a, b) => b.updatedAt - a.updatedAt)} current={chat.id} open={open} rename={rename} remove={remove} />}
+              {view === 'saved' && <Saved reopen={reopen} />}
+              {view === 'angel' && <Angel result={hash} />}
+              {view === 'data' && <MarketData openStock={openStock} />}
+              {view === 'settings' && <SettingsPage />}
+              <button className="wide" onClick={() => go('chat')}>← Back to chat</button>
+            </Suspense></main>}
+          </div>
         </div>
-      </div>
-    </Ctx.Provider>
+      </Ctx.Provider>
+    </ErrorBoundary>
   );
 }
