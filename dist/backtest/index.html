@@ -102,6 +102,10 @@
       font-size: 11.5px; color: #8b949e; margin-bottom: 8px; line-height: 1.45;
       background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 7px 9px;
     }
+    .warn-box {
+      font-size: 12px; color: #f2cc60; background: #3d2f14; border: 1px solid #9e6a03;
+      border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; line-height: 1.45;
+    }
     .err-box {
       font-size: 12.5px; color: #ffa198; background: #2d1418; border: 1px solid #6e232a;
       border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; line-height: 1.5;
@@ -134,15 +138,15 @@
   </div>
 
   <div class="st-bar">
-    <label>Period: <input type="number" id="stPeriod" min="1" max="100" step="1" value="6" /></label>
-    <label>Mult: <input type="number" id="stMult" min="0.1" max="20" step="0.1" value="1.5" /></label>
+    <label>Period: <input type="number" id="stPeriod" min="1" max="100" step="1" value="6" autocomplete="off" /></label>
+    <label>Mult: <input type="number" id="stMult" min="0.1" max="20" step="0.1" value="1.5" autocomplete="off" /></label>
     <label>ATR:
-      <select id="stAtr">
+      <select id="stAtr" autocomplete="off">
         <option value="sma" selected>SMA (Backtest script)</option>
         <option value="rma">RMA (TradingView)</option>
       </select>
     </label>
-    <span class="st-hint">Summary table saved CSV se hai (ST 6, 1.5); stock popup is P/M/ATR se calculate hoga.</span>
+    <span class="st-hint">Summary table saved CSV se hai (ST 6, 1.5); stock popup is P/M/ATR se calculate hoga (live fail hone par saved CSV dikhegi).</span>
   </div>
 
   <div class="controls">
@@ -195,15 +199,16 @@
         <div class="sum-grid" id="modalSummary"></div>
 
         <div class="st-bar" style="margin-bottom:8px;">
-          <label>P: <input type="number" id="mPeriod" min="1" max="100" step="1" value="6" /></label>
-          <label>M: <input type="number" id="mMult" min="0.1" max="20" step="0.1" value="1.5" /></label>
+          <label>P: <input type="number" id="mPeriod" min="1" max="100" step="1" value="6" autocomplete="off" /></label>
+          <label>M: <input type="number" id="mMult" min="0.1" max="20" step="0.1" value="1.5" autocomplete="off" /></label>
           <label>ATR:
-            <select id="mAtr">
-              <option value="sma">SMA (Backtest)</option>
+            <select id="mAtr" autocomplete="off">
+              <option value="sma" selected>SMA (Backtest)</option>
               <option value="rma">RMA (TradingView)</option>
             </select>
           </label>
           <button type="button" class="m-btn primary" id="mApply">Apply</button>
+          <button type="button" class="m-btn" id="mSaved" title="Saved ST (6, 1.5) SMA trades CSV dikhao">◷ Saved CSV</button>
           <button type="button" class="m-btn" id="mOrder">Newest First ↓</button>
           <button type="button" class="m-btn" id="mRetry">↻ Retry Live</button>
           <label class="m-btn" style="cursor:pointer;">
@@ -221,6 +226,8 @@
 
   <script>
     const RAW_BASE = "https://raw.githubusercontent.com/ymyahoomail-cyber/ashraf-ai-trading-pro/main/public/backtest";
+    const RENDER_ORIGIN = "https://ashraf-ai-trading-pro.onrender.com";
+    const API_BASE = location.hostname === "ashraf-ai-trading-pro.onrender.com" ? "" : RENDER_ORIGIN;
 
     let currentTF = "5m";
     let allRows = [];
@@ -230,10 +237,12 @@
     let newestFirst = true;
     let lastEvents = [];
     let lastMode = ""; // "ohlc" | "trades"
+    let lastOhlcMeta = null;
+    let lastTradesMeta = null;
     let uploadedCandles = null; // { sym, candles }
     let uploadedTradesMap = null; // Map(sym -> rows)
     const tradesCsvCache = {}; // tf -> { found, bySym, source }
-    const candleCache = {}; // "SYM|TF" -> candles
+    const candleCache = {}; // "SYM|TF" -> { candles, source }
 
     const TF_RANGE = {
       "5m": "60d",
@@ -512,7 +521,7 @@
       const errs = [];
       for (const src of urls) {
         try {
-          const res = await fetchWithTimeout(src.url, 25000);
+          const res = await fetchWithTimeout(src.url, 35000);
           if (!res.ok) {
             errs.push(`${src.label}: HTTP ${res.status}`);
             continue;
@@ -570,39 +579,55 @@
       const range = TF_RANGE[tf] || "5y";
       const isIntraday = tf === "5m" || tf === "15m";
       const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=${tf}&range=${range}&events=div%2Csplit`;
+      const renderTimeout = force ? 25000 : 20000;
+      const proxyTimeout = force ? 12000 : 8000;
+      const directTimeout = force ? 6000 : 4000;
 
       const attempts = [
-        async () => {
-          const r = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`, 12000);
+        ["Render API", async () => {
+          const qs = `symbol=${encodeURIComponent(cleanSym)}&tf=${encodeURIComponent(tf)}${force ? "&refresh=1" : ""}`;
+          const r = await fetchWithTimeout(`${API_BASE}/api/backtest-candles?${qs}`, renderTimeout);
+          const data = await r.json().catch(() => null);
+          if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+          if (!data || !Array.isArray(data.candles) || !data.candles.length) {
+            throw new Error("Empty candle data");
+          }
+          return { _normalized: true, candles: data.candles, provider: data.provider || "Yahoo Finance (via Render)" };
+        }],
+        ["AllOrigins raw", async () => {
+          const r = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`, proxyTimeout);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return JSON.parse(await r.text());
-        },
-        async () => {
-          const r = await fetchWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(yahooUrl)}`, 12000);
+        }],
+        ["AllOrigins get", async () => {
+          const r = await fetchWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(yahooUrl)}`, proxyTimeout);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const wrap = await r.json();
           if (!wrap.contents) throw new Error("Empty proxy response");
           return JSON.parse(wrap.contents);
-        },
-        async () => {
-          const r = await fetchWithTimeout(yahooUrl, 5000);
+        }],
+        ["Direct Yahoo", async () => {
+          const r = await fetchWithTimeout(yahooUrl, directTimeout);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return await r.json();
-        }
+        }]
       ];
 
-      let lastErr = null;
-      for (const fn of attempts) {
+      const errs = [];
+      for (const [label, fn] of attempts) {
         try {
-          const json = await fn();
-          const candles = parseYahooChart(json, isIntraday);
-          candleCache[key] = candles;
-          return candles;
+          const res = await fn();
+          const candles = res && res._normalized ? res.candles : parseYahooChart(res, isIntraday);
+          const source = res && res._normalized ? res.provider : `Live Yahoo Finance (${tf})`;
+          const entry = { candles, source };
+          candleCache[key] = entry;
+          return entry;
         } catch (e) {
-          lastErr = e;
+          const msg = e && e.name === "AbortError" ? "timeout" : (e?.message || "fetch error");
+          errs.push(`${label}: ${msg}`);
         }
       }
-      throw new Error(`Live candle fetch fail (${lastErr ? lastErr.message : "timeout"}). Retry dabao ya CSV load karo.`);
+      throw new Error(`Live candle fetch fail (${errs.join(" | ")}). Retry dabao ya CSV load karo.`);
     }
 
     /** Supertrend calculation supporting SMA (matching supertrend_fetcher.py) and RMA (TradingView). */
@@ -802,6 +827,9 @@
     function renderOhlcEvents(events, sourceText, p, m, atrMode, latestInfo) {
       lastEvents = events;
       lastMode = "ohlc";
+      lastOhlcMeta = { events, sourceText, p, m, atrMode, latestInfo };
+      lastTradesMeta = null;
+
       const closedFlip = events.filter(e => e.status === "CLOSED" && e.flipPnl !== null);
       const closedHb = events.filter(e => e.status === "CLOSED" && e.hbPnl !== null);
       const compFlip = closedFlip.length ? (closedFlip.reduce((acc, e) => acc * (1 + e.flipPnl / 100), 1) - 1) * 100 : null;
@@ -891,9 +919,12 @@
         </div>`;
     }
 
-    function renderTradesRows(rows, sourceText) {
+    function renderTradesRows(rows, sourceText, warnHtml = "") {
       lastEvents = rows;
       lastMode = "trades";
+      lastTradesMeta = { rows, sourceText, warnHtml };
+      lastOhlcMeta = null;
+
       const indexed = rows.map((r, i) => ({ ...r, _idx: i + 1 }));
       const list = newestFirst ? [...indexed].reverse() : indexed;
       let wins = 0, losses = 0, ctcRes = 0, ctcHits = 0, ctcSlCount = 0, maxHighAll = null, comp = 1, hasPnl = false;
@@ -927,13 +958,13 @@
 
       renderSummaryStrip(activeRow, extra);
       document.getElementById("modalMeta").innerHTML = hasNewCols
-        ? `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) trades (${esc(currentTF)}).<br>` +
-          `Rule: <b>Flip Date</b> = ST Green candle | <b>Size</b> = High−Low | <b>CTC Target</b> = Entry + Size | <b>CTC_SL</b> = CTC hit hone ke baad Entry price par SL | <b>ST_RED</b> = Weekly Red flip exit.`
-        : `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) trades (${esc(currentTF)}).<br>` +
+        ? `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) SMA trades (${esc(currentTF)}).<br>` +
+          `Rule: <b>Flip Date</b> = ST Green candle | <b>Size</b> = High−Low | <b>CTC Target</b> = Entry + Size | <b>CTC_SL</b> = CTC hit hone ke baad Entry price par SL | <b>ST_RED</b> = Red flip exit.`
+        : `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) SMA trades (${esc(currentTF)}).<br>` +
           `Note: Is CSV mein sirf Entry–Exit dates hain; Flip Date / CTC levels ke liye is timeframe ka naya backtest chalao ya ↻ Retry Live / OHLC CSV use karo.`;
       document.getElementById("mExport").style.display = rows.length ? "inline-flex" : "none";
 
-      document.getElementById("modalContent").innerHTML = `
+      document.getElementById("modalContent").innerHTML = `${warnHtml}
         <div class="table-wrap">
           <table>
             <thead>
@@ -1001,12 +1032,18 @@
         </div>`;
     }
 
-    async function loadModalData(forceLive = false) {
+    async function loadModalData(mode = false) {
       if (!activeSym) return;
+      const forceLive = mode === true || mode === "live";
+      const forceSaved = mode === "saved";
       const reqId = ++modalReqId;
       const p = Math.max(1, Math.round(Number(document.getElementById("mPeriod").value) || 6));
       const m = Math.max(0.1, Number(document.getElementById("mMult").value) || 1.5);
       const atrMode = document.getElementById("mAtr").value || "sma";
+      const isDefaultST = (p === 6 && m === 1.5 && atrMode === "sma");
+
+      lastOhlcMeta = null;
+      lastTradesMeta = null;
 
       document.getElementById("mPeriod").value = p;
       document.getElementById("mMult").value = m;
@@ -1018,6 +1055,30 @@
       document.getElementById("mExport").style.display = "none";
 
       renderSummaryStrip(activeRow);
+
+      // 0) Direct Saved Trades CSV button (ignores current P/M/ATR selection)
+      if (forceSaved) {
+        document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) ka saved trades CSV la raha hoon…`;
+        document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(currentTF)}_trades.csv for ${esc(activeSym)}…</div>`;
+        const tc = await tryTradesCSV(currentTF);
+        if (reqId !== modalReqId) return;
+        if (tc.found && tc.bySym.has(activeSym)) {
+          document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="st-badge">${esc(currentTF)} · ST (6, 1.5) Saved</span>`;
+          const note = !isDefaultST
+            ? `<div class="warn-box">Neeche <b>saved ST (6, 1.5) SMA</b> trades CSV dikh rahi hai (selected ST ${p}, ${m} ${esc(atrMode.toUpperCase())} live calculation ke liye <b>↻ Retry Live</b> ya <b>⭳ Load CSV</b> use karo).</div>`
+            : "";
+          renderTradesRows(tc.bySym.get(activeSym), tc.source, note);
+          return;
+        }
+        const reason = tc.found ? `${activeSym} is not listed in ${tc.source}.` : tc.err;
+        document.getElementById("modalMeta").textContent = "Saved CSV nahi mil payi.";
+        document.getElementById("modalContent").innerHTML = `
+          <div class="err-box">
+            <b>Saved CSV error:</b> ${esc(reason)}<br>
+            Upar <b>⭳ Load CSV</b> se local <code>${esc(currentTF)}_trades.csv</code> ya OHLC CSV load karo.
+          </div>`;
+        return;
+      }
 
       // 1) Uploaded candles for this stock
       if (!forceLive && uploadedCandles && uploadedCandles.sym === activeSym) {
@@ -1036,26 +1097,27 @@
 
       // 3) Check pre-saved ./<tf>_trades.csv (with raw.githubusercontent.com fallback)
       let tradesErr = "";
-      const isDefaultST = (p === 6 && m === 1.5 && atrMode === "sma");
       if (!forceLive && isDefaultST) {
         document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) ka saved trades CSV la raha hoon…`;
         document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(currentTF)}_trades.csv for ${esc(activeSym)}…</div>`;
         const tc = await tryTradesCSV(currentTF);
         if (reqId !== modalReqId) return;
         if (tc.found && tc.bySym.has(activeSym)) {
+          document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="st-badge">${esc(currentTF)} · ST (6, 1.5) Saved</span>`;
           renderTradesRows(tc.bySym.get(activeSym), tc.source);
           return;
         }
         tradesErr = tc.found ? `${activeSym} is not listed in ${tc.source}.` : tc.err;
       }
 
-      // 4) Live fetch from Yahoo Finance chart API via fallback chain
+      // 4) Live fetch via Render backend API first, then fallback chain
       document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) ka candle data la raha hoon…`;
       document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(activeSym)} ${esc(currentTF)} candles…</div>`;
 
       try {
-        const candles = await fetchYahooCandles(activeSym, currentTF, forceLive);
+        const fetched = await fetchYahooCandles(activeSym, currentTF, forceLive);
         if (reqId !== modalReqId) return;
+        const candles = fetched.candles;
         const stRows = calcSupertrendRows(candles, p, m, atrMode);
         const events = extractGreenEvents(stRows);
         const first = candles[0].t, last = candles[candles.length - 1].t;
@@ -1063,18 +1125,36 @@
         const trendTxt = lastRow ? (lastRow.dir === 1 ? "BULLISH" : "BEARISH") : "—";
         renderOhlcEvents(
           events,
-          `Live Yahoo Finance (${currentTF})`,
+          `${fetched.source} (${currentTF})`,
           p, m, atrMode,
           `${candles.length} candles (${first} → ${last}) · Abhi: ${trendTxt}`
         );
       } catch (err) {
         if (reqId !== modalReqId) return;
+
+        // Automatic fallback: if live fetch fails, show saved ST (6, 1.5) SMA trades CSV when available.
+        if (!tradesErr) {
+          document.getElementById("modalMeta").textContent = `Live fetch fail hua — saved ${currentTF}_trades.csv check kar raha hoon…`;
+          const tc = await tryTradesCSV(currentTF);
+          if (reqId !== modalReqId) return;
+          if (tc.found && tc.bySym.has(activeSym)) {
+            document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="st-badge">${esc(currentTF)} · ST (6, 1.5) Saved</span>`;
+            const warnHtml = `<div class="warn-box"><b>Live ST (${p}, ${m}) ${esc(atrMode.toUpperCase())} fetch fail hua</b> (${esc(err.message)}) — isliye neeche saved <b>ST (6, 1.5) SMA</b> trades CSV (${esc(currentTF)}) dikh rahi hai. Live retry karne ke liye <b>↻ Retry Live</b> dabao ya <b>⭳ Load CSV</b> se OHLC CSV upload karo.</div>`;
+            renderTradesRows(tc.bySym.get(activeSym), tc.source, warnHtml);
+            return;
+          }
+          tradesErr = tc.found ? `${activeSym} is not listed in ${tc.source}.` : tc.err;
+        }
+
         document.getElementById("modalMeta").textContent = "Live data nahi mil paya.";
         const csvNote = tradesErr ? `<br><span style="color:#d29922;"><b>Saved CSV note:</b> ${esc(tradesErr)}</span>` : "";
         document.getElementById("modalContent").innerHTML = `
           <div class="err-box">
             <b>${esc(err.message)}</b>${csvNote}<br>
-            Free public proxy kabhi-kabhi busy/timeout hota hai. Upar <b>↻ Retry Live</b> dabao, ya <b>⭳ Load CSV</b> se Colab ka <code>backtest_trades.csv</code> / stock OHLC CSV upload karke turant saari dates dekh sakte ho.
+            Upar <b>↻ Retry Live</b> dabao, ya <b>⭳ Load CSV</b> se Colab ka <code>backtest_trades.csv</code> / stock OHLC CSV upload karke turant saari dates dekh sakte ho.
+            <div style="margin-top:8px;">
+              <button type="button" class="m-btn" id="errTrySaved">◷ Saved ST (6, 1.5) CSV Retry</button>
+            </div>
           </div>`;
       }
     }
@@ -1082,6 +1162,8 @@
     function openStockModal(sym) {
       activeSym = normSym(sym);
       activeRow = allRows.find(r => normSym(r.Symbol) === activeSym) || null;
+      lastOhlcMeta = null;
+      lastTradesMeta = null;
       document.getElementById("mPeriod").value = document.getElementById("stPeriod").value || 6;
       document.getElementById("mMult").value = document.getElementById("stMult").value || 1.5;
       document.getElementById("mAtr").value = document.getElementById("stAtr").value || "sma";
@@ -1166,13 +1248,28 @@
     });
 
     document.getElementById("mApply").addEventListener("click", () => loadModalData(false));
+    document.getElementById("mSaved").addEventListener("click", () => loadModalData("saved"));
     document.getElementById("mRetry").addEventListener("click", () => loadModalData(true));
     document.getElementById("mOrder").addEventListener("click", () => {
       newestFirst = !newestFirst;
       document.getElementById("mOrder").textContent = newestFirst ? "Newest First ↓" : "Oldest First ↑";
+      if (lastMode === "ohlc" && lastOhlcMeta) {
+        renderOhlcEvents(
+          lastOhlcMeta.events, lastOhlcMeta.sourceText, lastOhlcMeta.p,
+          lastOhlcMeta.m, lastOhlcMeta.atrMode, lastOhlcMeta.latestInfo
+        );
+        return;
+      }
+      if (lastMode === "trades" && lastTradesMeta) {
+        renderTradesRows(lastTradesMeta.rows, lastTradesMeta.sourceText, lastTradesMeta.warnHtml);
+        return;
+      }
       loadModalData(false);
     });
     document.getElementById("mExport").addEventListener("click", exportModalCSV);
+    document.getElementById("modalContent").addEventListener("click", e => {
+      if (e.target && e.target.id === "errTrySaved") loadModalData("saved");
+    });
 
     document.getElementById("mUpload").addEventListener("change", async e => {
       const file = e.target.files?.[0];
