@@ -136,7 +136,7 @@ export function createApp(env = process.env) {
   async function publicCandles(exchange, token, tf, from, to, signal) {
     if (!['NSE','BSE'].includes(exchange) || !/^[A-Z0-9.^_-]{1,32}\.(NS|BO)$/.test(token) || !/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to) || from > to) throw fail(400, 'Bad market history request.');
     if ((exchange === 'NSE' && !token.endsWith('.NS')) || (exchange === 'BSE' && !token.endsWith('.BO'))) throw fail(400, 'Exchange and symbol do not match.');
-    const intervals = { '1m':'1m', '5m':'5m', '15m':'15m', '30m':'30m', '1h':'60m', '1d':'1d' };
+    const intervals = { '1m':'1m', '5m':'5m', '15m':'15m', '30m':'30m', '1h':'60m', '1d':'1d', '1wk':'1wk', '1mo':'1mo' };
     const interval = intervals[tf];
     if (!interval) throw fail(400, 'Unsupported timeframe.');
     const start = Math.floor(Date.parse(from + 'T00:00:00Z') / 1000);
@@ -161,6 +161,99 @@ export function createApp(env = process.env) {
       out.push([ist, Number(q.open?.[i] ?? c), Number(q.high?.[i] ?? c), Number(q.low?.[i] ?? c), Number(c), Number(q.volume?.[i] ?? 0)]);
     }
     return { candles: out, truncated: maxAge ? effectiveStart > start : false, provider: 'Yahoo Finance (unofficial; delayed)' };
+  }
+
+  // ---- backtest viewer candles (same-origin / GitHub Pages CORS, read-only Yahoo proxy) ----
+  const BT_RANGE = { '5m': '60d', '15m': '60d', '1d': '5y', '1wk': '10y', '1mo': 'max' };
+  const BT_ORIGINS = new Set(['https://ymyahoomail-cyber.github.io', 'https://ashraf-ai-trading-pro.onrender.com']);
+  const btCache = new Map();
+  const btRate = new Map();
+  const btCorsHeaders = req => {
+    const origin = String(req.headers.origin || '');
+    const local = origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:');
+    const allow = (BT_ORIGINS.has(origin) || local) ? origin : 'https://ymyahoomail-cyber.github.io';
+    return {
+      'Access-Control-Allow-Origin': allow,
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Vary': 'Origin',
+      'Cache-Control': 'no-store',
+    };
+  };
+  const btAllowRate = req => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const hits = (btRate.get(ip) || []).filter(t => now - t < 60000);
+    if (hits.length >= 60) { btRate.set(ip, hits); return false; }
+    hits.push(now);
+    btRate.set(ip, hits);
+    if (btRate.size > 500) btRate.delete(btRate.keys().next().value);
+    return true;
+  };
+  async function fetchBacktestCandles(symbol, tf, force, signal) {
+    const clean = String(symbol || '').trim().toUpperCase().replace(/\.NS$/i, '');
+    const range = BT_RANGE[tf];
+    if (!/^[A-Z0-9._&-]{1,25}$/.test(clean) || !range) throw fail(400, 'Invalid symbol or timeframe.');
+    const isIntraday = tf === '5m' || tf === '15m';
+    const cacheKey = `${clean}|${tf}`;
+    const now = Date.now();
+    const ttl = isIntraday ? 60000 : 5 * 60000;
+    const hit = btCache.get(cacheKey);
+    if (!force && hit && now - hit.at < ttl) return { ...hit.payload, cached: true };
+
+    const ySym = encodeURIComponent(clean + '.NS');
+    const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+    let lastStatus = 502, lastMsg = 'Yahoo Finance unavailable.';
+    for (const host of hosts) {
+      const url = `${host}/v8/finance/chart/${ySym}?interval=${tf}&range=${range}&events=div%2Csplits`;
+      try {
+        const res = await fetch(url, {
+          headers: { 'User-Agent': ua, Accept: 'application/json' },
+          signal: AbortSignal.any([AbortSignal.timeout(12000), ...(signal ? [signal] : [])]),
+        });
+        if (!res.ok) {
+          lastStatus = res.status === 429 ? 429 : 502;
+          lastMsg = `Yahoo Finance HTTP ${res.status}`;
+          continue;
+        }
+        const json = await res.json();
+        const r0 = json?.chart?.result?.[0];
+        const ts = r0?.timestamp;
+        const q = r0?.indicators?.quote?.[0];
+        if (!r0 || !Array.isArray(ts) || !q) {
+          lastStatus = 502;
+          lastMsg = json?.chart?.error?.description || 'Empty Yahoo chart response.';
+          continue;
+        }
+        const candles = [];
+        for (let i = 0; i < ts.length; i++) {
+          const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
+          if (o == null || h == null || l == null || c == null) continue;
+          const no = Number(o), nh = Number(h), nl = Number(l), nc = Number(c);
+          if (!Number.isFinite(no) || !Number.isFinite(nh) || !Number.isFinite(nl) || !Number.isFinite(nc)) continue;
+          const ist = new Date((Number(ts[i]) + 19800) * 1000).toISOString();
+          candles.push({
+            t: isIntraday ? ist.slice(0, 16).replace('T', ' ') : ist.slice(0, 10),
+            o: no, h: nh, l: nl, c: nc, v: Number(q.volume?.[i] ?? 0) || 0,
+          });
+        }
+        if (!candles.length) {
+          lastStatus = 502;
+          lastMsg = 'No valid candles returned.';
+          continue;
+        }
+        const payload = { symbol: clean, tf, cached: false, provider: 'Yahoo Finance (via Render)', candles };
+        if (btCache.size >= 300) btCache.delete(btCache.keys().next().value);
+        btCache.set(cacheKey, { at: now, payload });
+        return payload;
+      } catch (e) {
+        if (signal?.aborted) throw fail(499, 'Cancelled');
+        lastStatus = 502;
+        lastMsg = e?.name === 'TimeoutError' ? 'Yahoo timeout' : (e?.message || 'Yahoo fetch failed');
+      }
+    }
+    throw fail(lastStatus, lastMsg);
   }
 
   // ---- history ----
@@ -232,7 +325,7 @@ export function createApp(env = process.env) {
   const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const redirect = (res, to) => { res.writeHead(302, { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); res.end(); };
   const body = req => new Promise((ok, no) => { let s = ''; req.on('data', d => { s += d; if (s.length > 200000) { req.destroy(); no(fail(413, 'Too large')); } }); req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { no(fail(400, 'Bad JSON')); } }); });
-  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.csv': 'text/csv; charset=utf-8', '.webmanifest': 'application/manifest+json' };
   async function serveStatic(res, path) {
     const file = normalize(path === '/' ? '/index.html' : path);
     try {
@@ -247,6 +340,34 @@ export function createApp(env = process.env) {
     await ready;
     const url = new URL(req.url, 'http://x'), path = url.pathname;
     if (!path.startsWith('/api/')) return serveStatic(res, path);
+    if (path === '/api/backtest-candles') {
+      const cors = btCorsHeaders(req);
+      if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+      if (req.method !== 'GET') {
+        res.writeHead(405, { 'Content-Type': 'application/json', ...cors });
+        return res.end(JSON.stringify({ error: 'Method not allowed' }));
+      }
+      if (!btAllowRate(req)) {
+        res.writeHead(429, { 'Content-Type': 'application/json', ...cors });
+        return res.end(JSON.stringify({ error: 'Too many requests. Wait a minute.' }));
+      }
+      const abort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) abort.abort(); });
+      try {
+        const data = await fetchBacktestCandles(
+          url.searchParams.get('symbol') || '',
+          url.searchParams.get('tf') || '5m',
+          url.searchParams.get('refresh') === '1',
+          abort.signal
+        );
+        res.writeHead(200, { 'Content-Type': 'application/json', ...cors });
+        return res.end(JSON.stringify(data));
+      } catch (e) {
+        if (res.writableEnded || res.headersSent) return res.end();
+        res.writeHead(e.status || 502, { 'Content-Type': 'application/json', ...cors });
+        return res.end(JSON.stringify({ error: e.status ? e.message : 'Backtest candle fetch error.' }));
+      }
+    }
     if (req.method === 'POST' && req.headers['x-ashraf'] !== '1') throw fail(403, 'Blocked');
 
     if (path === '/api/status') {
