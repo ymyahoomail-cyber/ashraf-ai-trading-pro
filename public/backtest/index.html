@@ -226,6 +226,8 @@
 
   <script>
     const RAW_BASE = "https://raw.githubusercontent.com/ymyahoomail-cyber/ashraf-ai-trading-pro/main/public/backtest";
+    const RENDER_ORIGIN = "https://ashraf-ai-trading-pro.onrender.com";
+    const API_BASE = location.hostname === "ashraf-ai-trading-pro.onrender.com" ? "" : RENDER_ORIGIN;
 
     let currentTF = "5m";
     let allRows = [];
@@ -240,7 +242,7 @@
     let uploadedCandles = null; // { sym, candles }
     let uploadedTradesMap = null; // Map(sym -> rows)
     const tradesCsvCache = {}; // tf -> { found, bySym, source }
-    const candleCache = {}; // "SYM|TF" -> candles
+    const candleCache = {}; // "SYM|TF" -> { candles, source }
 
     const TF_RANGE = {
       "5m": "60d",
@@ -577,41 +579,55 @@
       const range = TF_RANGE[tf] || "5y";
       const isIntraday = tf === "5m" || tf === "15m";
       const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=${tf}&range=${range}&events=div%2Csplit`;
-      const proxyTimeout = force ? 15000 : 8000;
+      const renderTimeout = force ? 25000 : 20000;
+      const proxyTimeout = force ? 12000 : 8000;
       const directTimeout = force ? 6000 : 4000;
 
       const attempts = [
-        async () => {
+        ["Render API", async () => {
+          const qs = `symbol=${encodeURIComponent(cleanSym)}&tf=${encodeURIComponent(tf)}${force ? "&refresh=1" : ""}`;
+          const r = await fetchWithTimeout(`${API_BASE}/api/backtest-candles?${qs}`, renderTimeout);
+          const data = await r.json().catch(() => null);
+          if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+          if (!data || !Array.isArray(data.candles) || !data.candles.length) {
+            throw new Error("Empty candle data");
+          }
+          return { _normalized: true, candles: data.candles, provider: data.provider || "Yahoo Finance (via Render)" };
+        }],
+        ["AllOrigins raw", async () => {
           const r = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`, proxyTimeout);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return JSON.parse(await r.text());
-        },
-        async () => {
+        }],
+        ["AllOrigins get", async () => {
           const r = await fetchWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(yahooUrl)}`, proxyTimeout);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const wrap = await r.json();
           if (!wrap.contents) throw new Error("Empty proxy response");
           return JSON.parse(wrap.contents);
-        },
-        async () => {
+        }],
+        ["Direct Yahoo", async () => {
           const r = await fetchWithTimeout(yahooUrl, directTimeout);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return await r.json();
-        }
+        }]
       ];
 
-      let lastErr = null;
-      for (const fn of attempts) {
+      const errs = [];
+      for (const [label, fn] of attempts) {
         try {
-          const json = await fn();
-          const candles = parseYahooChart(json, isIntraday);
-          candleCache[key] = candles;
-          return candles;
+          const res = await fn();
+          const candles = res && res._normalized ? res.candles : parseYahooChart(res, isIntraday);
+          const source = res && res._normalized ? res.provider : `Live Yahoo Finance (${tf})`;
+          const entry = { candles, source };
+          candleCache[key] = entry;
+          return entry;
         } catch (e) {
-          lastErr = e;
+          const msg = e && e.name === "AbortError" ? "timeout" : (e?.message || "fetch error");
+          errs.push(`${label}: ${msg}`);
         }
       }
-      throw new Error(`Live candle fetch fail (${lastErr ? lastErr.message : "timeout"}). Retry dabao ya CSV load karo.`);
+      throw new Error(`Live candle fetch fail (${errs.join(" | ")}). Retry dabao ya CSV load karo.`);
     }
 
     /** Supertrend calculation supporting SMA (matching supertrend_fetcher.py) and RMA (TradingView). */
@@ -1094,13 +1110,14 @@
         tradesErr = tc.found ? `${activeSym} is not listed in ${tc.source}.` : tc.err;
       }
 
-      // 4) Live fetch from Yahoo Finance chart API via fallback chain
+      // 4) Live fetch via Render backend API first, then fallback chain
       document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) ka candle data la raha hoon…`;
       document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(activeSym)} ${esc(currentTF)} candles…</div>`;
 
       try {
-        const candles = await fetchYahooCandles(activeSym, currentTF, forceLive);
+        const fetched = await fetchYahooCandles(activeSym, currentTF, forceLive);
         if (reqId !== modalReqId) return;
+        const candles = fetched.candles;
         const stRows = calcSupertrendRows(candles, p, m, atrMode);
         const events = extractGreenEvents(stRows);
         const first = candles[0].t, last = candles[candles.length - 1].t;
@@ -1108,21 +1125,21 @@
         const trendTxt = lastRow ? (lastRow.dir === 1 ? "BULLISH" : "BEARISH") : "—";
         renderOhlcEvents(
           events,
-          `Live Yahoo Finance (${currentTF})`,
+          `${fetched.source} (${currentTF})`,
           p, m, atrMode,
           `${candles.length} candles (${first} → ${last}) · Abhi: ${trendTxt}`
         );
       } catch (err) {
         if (reqId !== modalReqId) return;
 
-        // Automatic fallback: if live Yahoo proxy fails, show saved ST (6, 1.5) SMA trades CSV when available.
+        // Automatic fallback: if live fetch fails, show saved ST (6, 1.5) SMA trades CSV when available.
         if (!tradesErr) {
           document.getElementById("modalMeta").textContent = `Live fetch fail hua — saved ${currentTF}_trades.csv check kar raha hoon…`;
           const tc = await tryTradesCSV(currentTF);
           if (reqId !== modalReqId) return;
           if (tc.found && tc.bySym.has(activeSym)) {
             document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="st-badge">${esc(currentTF)} · ST (6, 1.5) Saved</span>`;
-            const warnHtml = `<div class="warn-box"><b>Live ST (${p}, ${m}) ${esc(atrMode.toUpperCase())} fetch fail hua</b> (${esc(err.message)}) — isliye neeche saved <b>ST (6, 1.5) SMA</b> trades CSV (${esc(currentTF)}) dikh rahi hai. Live proxy retry karne ke liye <b>↻ Retry Live</b> dabao ya <b>⭳ Load CSV</b> se OHLC CSV upload karo.</div>`;
+            const warnHtml = `<div class="warn-box"><b>Live ST (${p}, ${m}) ${esc(atrMode.toUpperCase())} fetch fail hua</b> (${esc(err.message)}) — isliye neeche saved <b>ST (6, 1.5) SMA</b> trades CSV (${esc(currentTF)}) dikh rahi hai. Live retry karne ke liye <b>↻ Retry Live</b> dabao ya <b>⭳ Load CSV</b> se OHLC CSV upload karo.</div>`;
             renderTradesRows(tc.bySym.get(activeSym), tc.source, warnHtml);
             return;
           }
@@ -1134,7 +1151,7 @@
         document.getElementById("modalContent").innerHTML = `
           <div class="err-box">
             <b>${esc(err.message)}</b>${csvNote}<br>
-            Free public proxy kabhi-kabhi busy/timeout hota hai. Upar <b>↻ Retry Live</b> dabao, ya <b>⭳ Load CSV</b> se Colab ka <code>backtest_trades.csv</code> / stock OHLC CSV upload karke turant saari dates dekh sakte ho.
+            Upar <b>↻ Retry Live</b> dabao, ya <b>⭳ Load CSV</b> se Colab ka <code>backtest_trades.csv</code> / stock OHLC CSV upload karke turant saari dates dekh sakte ho.
             <div style="margin-top:8px;">
               <button type="button" class="m-btn" id="errTrySaved">◷ Saved ST (6, 1.5) CSV Retry</button>
             </div>
