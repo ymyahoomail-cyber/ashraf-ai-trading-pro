@@ -27,6 +27,52 @@ const CHAT_QUESTION_RE = /\b(rsi|ema|sma|macd|vwap|supertrend|news|fundamental|d
 
 const ALL_STOCKS_RE = /\b(all|sab|sabhi|saare|list)\b/i;
 
+/** Cached known tickers so AI text replies can automatically get tappable stock chips. */
+const lastKnownSymbols = new Set<string>();
+const lastScreenSymbols = new Set<string>();
+
+const FALLBACK_CORE_SYMBOLS = [
+  'RELIANCE', 'TCS', 'INFY', 'WIPRO', 'SBIN', 'HDFCBANK', 'ICICIBANK',
+  'AXISBANK', 'KOTAKBANK', 'INDUSINDBK', 'PNB', 'BANKBARODA', 'YESBANK',
+  'ITC', 'LT', 'BHARTIARTL', 'HINDUNILVR', 'HCLTECH', 'TECHM', 'ONGC',
+  'NTPC', 'POWERGRID', 'COALINDIA', 'IRCTC', 'IRFC', 'RVNL', 'TITAN',
+  'ASIANPAINT', 'SUNPHARMA', 'CIPLA', 'AFFLE', 'ETERNAL', 'ADANIGREEN',
+  'ADANIENT', 'ADANIPORTS', 'TATAMOTORS', 'TATASTEEL', 'TATAPOWER',
+  'BAJFINANCE', 'MARUTI', 'DMART', 'JIOFIN',
+];
+
+const TICKER_STOPWORDS = new Set([
+  'AI', 'IT', 'NSE', 'BSE', 'ST', 'CTC', 'SL', 'TP', 'EMA', 'SMA', 'RSI',
+  'ATR', 'MACD', 'VWAP', 'PE', 'PB', 'EPS', 'IPO', 'ETF', 'API', 'CSV',
+  'PDF', 'URL', 'ID', 'OK', 'NO', 'YES', 'ALL', 'AND', 'OR', 'FOR', 'NOT',
+  'IN', 'ON', 'AT', 'TO', 'OF', 'AS', 'IS', 'BY', 'IF', 'UP', 'DO', 'GO',
+  'SO', 'AM', 'AN', 'BE', 'HE', 'ME', 'MY', 'US', 'WE', 'EQ', 'BO', 'HI',
+  'LO', 'DT', 'DD', 'TF', 'OHLC', 'OHLCV', 'LTD', 'PVT', 'RED', 'TOP',
+  'LOW', 'BUY', 'SELL', 'HOLD', 'NEW', 'NOW', 'DAY', 'ONE', 'TWO', 'OUT',
+  'HIGH', 'NEXT', 'OPEN', 'DATA', 'LIST', 'NOTE', 'INFO', 'DATE', 'TIME',
+  'NAME', 'RATE', 'RISK', 'NEWS', 'YEAR', 'WEEK', 'BEST', 'REAL', 'LIVE',
+]);
+
+function extractMentionedStockChips(text: string): string {
+  if (!text || /\[\[📈/.test(text)) return '';
+  const pool = new Set<string>(FALLBACK_CORE_SYMBOLS);
+  lastKnownSymbols.forEach(s => pool.add(s.toUpperCase()));
+  lastScreenSymbols.forEach(s => pool.add(s.toUpperCase()));
+
+  const re = /(?:^|[^A-Za-z0-9&-])([A-Z][A-Z0-9&-]{1,19})(?=$|[^A-Za-z0-9&-])/g;
+  const found: string[] = [];
+  const seen = new Set<string>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const sym = m[1];
+    if (seen.has(sym) || TICKER_STOPWORDS.has(sym) || !pool.has(sym)) continue;
+    seen.add(sym);
+    found.push(sym);
+  }
+  if (!found.length || found.length > 10) return '';
+  return '\n' + found.slice(0, 8).map(sym => `[[📈 ${sym}|${sym}]]`).join(' ');
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -282,6 +328,7 @@ export async function runBrainQuery(
 
   const data = await fetchScreenData(Boolean(options?.refresh));
   const items = Array.isArray(data.items) ? data.items : [];
+  items.forEach(r => { if (r?.symbol) lastScreenSymbols.add(r.symbol.toUpperCase()); });
   const { label, rows } = filterScreenItems(items, cleanQuery);
   const updatedAt = data.updatedAt || 'latest';
   const summary = formatPlainSummary(label, rows, updatedAt, items.length);
@@ -369,7 +416,13 @@ export async function askAIScreener(query: string, opts: RespondOptions = {}): P
     });
 
     if (!res.ok) return (fallbackSummary || `AI request failed (${res.status}).`) + matchedChips;
-    if (!res.body) return ((await res.text()) || fallbackSummary) + matchedChips;
+    if (!res.body) {
+      const raw = (await res.text()) || fallbackSummary;
+      const finalChips = matchedChips || extractMentionedStockChips(raw);
+      const out = raw + finalChips;
+      if (finalChips && !matchedChips) opts.onChunk?.(out);
+      return out;
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -402,7 +455,11 @@ export async function askAIScreener(query: string, opts: RespondOptions = {}): P
       }
     }
 
-    return (fullText.trim() || fallbackSummary) + matchedChips;
+    const baseText = fullText.trim() || fallbackSummary;
+    const finalChips = matchedChips || extractMentionedStockChips(baseText);
+    const finalOutput = baseText + finalChips;
+    if (finalChips && !matchedChips) opts.onChunk?.(finalOutput);
+    return finalOutput;
   } catch (err) {
     if (fallbackSummary) return fallbackSummary + matchedChips;
     return `Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -414,6 +471,7 @@ export async function askAIScreener(query: string, opts: RespondOptions = {}): P
  * ========================= */
 export function respond(input: string, context: Query, hasRun: boolean, metas: DatasetMeta[]): Reply {
   const t = input.trim(), known = [...new Set(metas.map(d => d.symbol))];
+  known.forEach(s => { if (s) lastKnownSymbols.add(s.toUpperCase()); });
   const make = (q: Query, m: Omit<Msg, 'id'|'role'>): Reply => ({ context: q, message: { id: uid(), role: 'ai', ...m } });
   const has = !!context.pattern?.setup.length;
   const explicitTf = detectTf(t);
