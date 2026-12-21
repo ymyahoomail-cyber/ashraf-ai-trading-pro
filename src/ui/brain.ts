@@ -54,6 +54,8 @@ export function titlefor(text: string): string {
   return cleaned.length > 42 ? `${cleaned.slice(0, 42).trim()}...` : cleaned;
 }
 
+export const titleFor = titlefor;
+
 const SCREEN_KEYWORDS = [
   'stock', 'stocks', 'kitne', 'kaun', 'konsa', 'kaunsa', 'naam', 'list',
   'high', 'low', 'top', 'gainer', 'loser', 'breakout', 'breakdown',
