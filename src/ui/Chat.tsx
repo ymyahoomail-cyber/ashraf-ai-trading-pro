@@ -16,6 +16,85 @@ type ChatSession = {
 
 const STORAGE_KEY = 'ashraf_trading_chats_v1';
 
+const KNOWN_STOCKS: Record<string, string> = {
+  cipla: 'CIPLA',
+  reliance: 'RELIANCE',
+  tcs: 'TCS',
+  infy: 'INFY',
+  infosys: 'INFY',
+  hdfc: 'HDFCBANK',
+  hdfcbank: 'HDFCBANK',
+  icici: 'ICICIBANK',
+  icicibank: 'ICICIBANK',
+  sbi: 'SBIN',
+  sbin: 'SBIN',
+  itc: 'ITC',
+  wipro: 'WIPRO',
+  tatamotors: 'TATAMOTORS',
+  'tata motors': 'TATAMOTORS',
+  tatasteel: 'TATASTEEL',
+  'tata steel': 'TATASTEEL',
+  sunpharma: 'SUNPHARMA',
+  'sun pharma': 'SUNPHARMA',
+  drreddy: 'DRREDDY',
+  bhartiartl: 'BHARTIARTL',
+  airtel: 'BHARTIARTL',
+  kotakbank: 'KOTAKBANK',
+  axisbank: 'AXISBANK',
+  lt: 'LT',
+  bajajfinance: 'BAJFINANCE',
+  bajfinance: 'BAJFINANCE',
+  maruti: 'MARUTI',
+  mahindra: 'M&M',
+  hindunilvr: 'HINDUNILVR',
+  hul: 'HINDUNILVR',
+  asianpaint: 'ASIANPAINT',
+  titan: 'TITAN',
+  adani: 'ADANIENT',
+  adanient: 'ADANIENT',
+  adaniports: 'ADANIPORTS',
+  ntpc: 'NTPC',
+  powergrid: 'POWERGRID',
+  ongc: 'ONGC',
+  coalindia: 'COALINDIA',
+  hcltech: 'HCLTECH',
+  techm: 'TECHM',
+  zomato: 'ZOMATO',
+  paytm: 'PAYTM',
+  irctc: 'IRCTC',
+  hal: 'HAL',
+  bel: 'BEL',
+  nifty: 'NIFTY',
+  banknifty: 'BANKNIFTY',
+};
+
+const IGNORE_WORDS = new Set([
+  'AI', 'PRO', 'NSE', 'BSE', 'STOCK', 'DATA', 'UP', 'DOWN', 'BUY', 'SELL',
+  'RSI', 'EMA', 'SMA', 'VWAP', 'MACD', 'ATR', 'HIGH', 'LOW', 'OPEN', 'CLOSE',
+  'HELLO', 'MAIN', 'AAPNE', 'COUNT', 'NAME', 'EXACT', 'ERROR', 'STOP', 'SEND',
+]);
+
+function extractSymbols(text: string): string[] {
+  const found = new Set<string>();
+  const lower = text.toLowerCase();
+
+  for (const [key, sym] of Object.entries(KNOWN_STOCKS)) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) {
+      found.add(sym);
+    }
+  }
+
+  const upperMatches = text.match(/\b[A-Z]{2,12}\b/g) || [];
+  for (const word of upperMatches) {
+    if (!IGNORE_WORDS.has(word) && word.length >= 2) {
+      found.add(word);
+    }
+  }
+
+  return Array.from(found).slice(0, 8);
+}
+
 function safeKind(value: unknown): string {
   if (!value || typeof value !== 'object') return 'text';
   const rec = value as { kind?: unknown };
@@ -47,6 +126,64 @@ function loadSessions(): ChatSession[] {
   }
 }
 
+function TradingViewChart({
+  symbol,
+  onClose,
+}: {
+  symbol: string;
+  onClose: () => void;
+}) {
+  const cleanSym = symbol.includes(':') ? symbol : `NSE:${symbol}`;
+  const src = `https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(
+    cleanSym
+  )}&interval=D&hidesidetoolbar=0&symboledit=1&saveimage=1&toolbarbg=131722&theme=dark&style=1&timezone=Asia%2FKolkata&withdateranges=1&locale=en`;
+
+  return (
+    <div
+      style={{
+        marginBottom: 12,
+        borderRadius: 14,
+        overflow: 'hidden',
+        border: '1px solid #3c4043',
+        background: '#131722',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '8px 12px',
+          background: '#1e1f20',
+          borderBottom: '1px solid #3c4043',
+        }}
+      >
+        <strong style={{ fontSize: 14, color: '#fff' }}>📈 {cleanSym} (TradingView)</strong>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{
+            background: '#3c4043',
+            color: '#fff',
+            border: 'none',
+            borderRadius: 8,
+            padding: '4px 10px',
+            fontSize: 12,
+            cursor: 'pointer',
+          }}
+        >
+          Close ✕
+        </button>
+      </div>
+      <iframe
+        title={`TradingView ${cleanSym}`}
+        src={src}
+        style={{ width: '100%', height: 360, border: 'none', display: 'block' }}
+      />
+    </div>
+  );
+}
+
 export function Chat({
   refreshSignal = 0,
   newChatSignal = 0,
@@ -60,6 +197,7 @@ export function Chat({
   const [activeId, setActiveId] = useState<string>(() => sessions[0]?.id || uid('chat'));
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [chartSymbol, setChartSymbol] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -79,6 +217,7 @@ export function Chat({
       const fresh: ChatSession = { id: uid('chat'), title: 'New chat', messages: [] };
       setSessions(prev => [fresh, ...prev]);
       setActiveId(fresh.id);
+      setChartSymbol(null);
     }
   }, [newChatSignal]);
 
@@ -184,6 +323,10 @@ export function Chat({
         color: '#e3e3e3',
       }}
     >
+      {chartSymbol && (
+        <TradingViewChart symbol={chartSymbol} onClose={() => setChartSymbol(null)} />
+      )}
+
       <div
         className="chat-messages"
         style={{
@@ -207,6 +350,8 @@ export function Chat({
         {messages.map(m => {
           const k = safeKind(m);
           const isUser = m.role === 'user';
+          const symbols = !isUser && m.text ? extractSymbols(m.text) : [];
+
           return (
             <div
               key={m.id}
@@ -225,6 +370,30 @@ export function Chat({
               <div className="msg-text" style={{ whiteSpace: 'pre-wrap' }}>
                 {m.text || (loading && !isUser ? 'Scanning...' : '')}
               </div>
+
+              {symbols.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                  {symbols.map(sym => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => setChartSymbol(sym)}
+                      style={{
+                        background: '#2a2d34',
+                        color: '#8ab4f8',
+                        border: '1px solid #3c4043',
+                        borderRadius: 999,
+                        padding: '5px 11px',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      📈 {sym} Chart
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })}
