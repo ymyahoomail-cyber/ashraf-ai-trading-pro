@@ -1,4 +1,4 @@
-/** Turns one chat message into a reply (A: Local Charts/Patterns + B: Live AI Screener). */
+/** Turns one chat message into a reply (A: Local Charts/Patterns + B: Live AI Screener + C: Chat CSV Analyzer). */
 import { Msg, Query, DatasetMeta, TF_LABEL, Timeframe } from '../types';
 import { parseQuery } from '../nlp/parser';
 import { shortPattern } from '../nlp/describe';
@@ -110,6 +110,1116 @@ function onStock(q: Query, symbol: string, exchange: Query['exchange'], metas: D
 }
 
 /* =========================
+ * C: Chat CSV Analyzer Engine (Local Exact Parsing + Filter + Math + AI Insight)
+ * ========================= */
+type CsvColType = 'number' | 'date' | 'text';
+
+export interface CsvColStat {
+  count: number;
+  sum: number;
+  avg: number;
+  min: number;
+  max: number;
+  minLabel: string;
+  maxLabel: string;
+}
+
+export interface ChatCsvDataset {
+  id: string;
+  name: string;
+  delimiter: string;
+  headers: string[];
+  normHeaders: string[];
+  types: CsvColType[];
+  rows: string[][];
+  rowCount: number;
+  truncated: boolean;
+  symCol: number;
+  dateCol: number;
+  pnlPctCol: number;
+  resultCol: number;
+  ctcHitCol: number;
+  exitReasonCol: number;
+  looksLikeOhlc: boolean;
+  looksLikeTrades: boolean;
+  looksLikeSummary: boolean;
+  uniqueSymbols: Set<string>;
+  stats: Record<number, CsvColStat>;
+  minDate: string;
+  maxDate: string;
+  uploadedAt: number;
+}
+
+interface ChatCsvBucket {
+  items: ChatCsvDataset[];
+  activeId: string;
+  lastFiles: File[];
+}
+
+const MAX_CSV_ROWS = 250000;
+const chatCsvStore = new Map<string, ChatCsvBucket>();
+
+const CSV_SHORT_STOPWORDS = new Set([
+  'AI', 'IS', 'IN', 'ON', 'AT', 'TO', 'OF', 'AS', 'OR', 'BY', 'IF', 'UP', 'DO', 'DE',
+  'GO', 'SO', 'AM', 'AN', 'BE', 'HE', 'ME', 'MY', 'US', 'WE', 'NO', 'OK', 'HI', 'VS',
+  'KA', 'KI', 'KE', 'SE', 'ME', 'KO', 'HO', 'HA', 'NA', 'YE', 'WO', 'YA', 'SA', 'NE',
+  'PE', 'PAR', 'THE', 'AND', 'FOR', 'NOT', 'ALL', 'ANY', 'TOP', 'LOW', 'MAX', 'MIN',
+  'AVG', 'SUM', 'WIN', 'YES', 'CSV', 'ROW', 'COL', 'DAY', 'NEW', 'OLD', 'END', 'RUN',
+  'GET', 'HOW', 'WHO', 'WHY', 'WAS', 'ARE', 'HAS', 'HAD', 'CAN', 'OUT', 'ONE', 'TWO',
+  'PER', 'PCT', 'HIT', 'PTS', 'RED', 'LST', 'NUM', 'TXT', 'HAI', 'THA', 'THE', 'KAI',
+  'KYA', 'KAB', 'AUR', 'BHI', 'SAB', 'KAM', 'EK', 'DO', 'YA', 'TOH', 'NAHI', 'HUA',
+  'FILE', 'DATA', 'INFO', 'LIST', 'SHOW', 'FIND', 'OPEN', 'LAST', 'BEST', 'MOST',
+  'DATE', 'TIME', 'SIZE', 'HIGH', 'OPEN', 'EXIT', 'FROM', 'WITH', 'THAN', 'MORE',
+  'LESS', 'OVER', 'LOSS', 'RATE', 'ROWS', 'COLS', 'NAME', 'CODE', 'TYPE', 'ONLY',
+  'DOES', 'GIVE', 'TELL', 'SORT', 'DESC', 'BOTH', 'INTO', 'MUJHE', 'BATAO', 'DIKHAO',
+  'KITNE', 'KITNA', 'KAUN', 'KONSA', 'DETAIL', 'DETAILS', 'SUMMARY', 'COLUMNS', 'COLUMN',
+  'HEADER', 'HEADERS', 'TOTAL', 'AVERAGE', 'COUNT', 'BOTTOM', 'WORST', 'FIRST', 'LATEST',
+  'RECENT', 'OLDEST', 'MISSING', 'EMPTY', 'BLANK', 'DUPLICATE', 'DUPLICATES', 'COMPARE',
+  'RETURN', 'RETURNS', 'TRADE', 'TRADES', 'PROFIT', 'PRICE', 'CLOSE', 'VOLUME', 'RESULT',
+  'STATUS', 'REASON', 'SYMBOL', 'STOCK', 'STOCKS', 'SHARE', 'SHARES', 'CHECK', 'FILTER',
+  'EXPLAIN', 'ANALYSE', 'ANALYZE', 'INSIGHT', 'REPORT', 'ABOVE', 'BELOW', 'UNDER', 'BETWEEN',
+  'ZYADA', 'JYADA', 'UPAR', 'NICHE', 'NEECHE', 'BEECH', 'CHAHIYE', 'KARO', 'KRO', 'SAARE',
+  'SABHI', 'SAARI', 'SARI', 'KAISA', 'KAISI', 'KYU', 'KYUN', 'KAISE', 'CHART', 'LIVE',
+  'SCREENER', 'GROUP', 'BREAKDOWN', 'UNIQUE', 'DISTINCT', 'MEAN', 'MEDIAN',
+]);
+
+const COL_SYNONYMS: { words: RegExp; prefers: RegExp[] }[] = [
+  { words: /\b(compounded\s*return|return\s*%|return\s*pct|return|returns|ret\s*%|ret)\b/i, prefers: [/^compounded return pct$/, /^return pct$/, /^return$/, /^pnl pct$/, /^pnl$/] },
+  { words: /\b(pnl\s*%|pnl\s*pct|pnl|profit\s*%|p&l)\b/i, prefers: [/^pnl pct$/, /^pnl$/, /^compounded return pct$/, /^return pct$/] },
+  { words: /\b(win\s*rate|win\s*%|win\s*pct|accuracy)\b/i, prefers: [/^win rate pct$/, /^win rate$/, /^win pct$/, /^win$/] },
+  { words: /\b(total\s*trades|trades?|trade\s*count)\b/i, prefers: [/^total trades$/, /^trades$/, /^trade count$/] },
+  { words: /\b(avg\s*trade|average\s*trade|avg\s*%|avg\s*pct)\b/i, prefers: [/^avg trade pct$/, /^avg pct$/, /^avg$/] },
+  { words: /\b(ctc\s*hit\s*rate|ctc\s*rate|ctc\s*%|ctc\s*pct)\b/i, prefers: [/^ctc hit rate pct$/, /^ctc hit rate$/, /^ctc rate$/] },
+  { words: /\b(ctc\s*sl|sl\s*exit|sl\s*exits)\b/i, prefers: [/^ctc sl exits$/, /^ctc sl$/, /^sl exits$/] },
+  { words: /\b(ctc\s*hits?)\b/i, prefers: [/^ctc hits$/, /^ctc hit$/, /^ctc hit rate pct$/] },
+  { words: /\b(overall\s*max\s*high|max\s*high|high\s*made)\b/i, prefers: [/^overall max high$/, /^max high$/, /^high$/] },
+  { words: /\b(max\s*points|max\s*pts)\b/i, prefers: [/^max points$/, /^points$/] },
+  { words: /\b(ctc\s*multiple|max\s*multiple|multiple)\b/i, prefers: [/^max ctc multiple$/, /^ctc multiple$/, /^multiple$/] },
+  { words: /\b(candle\s*size|size\s*pts|size)\b/i, prefers: [/^candle size pts$/, /^candle size$/, /^size$/] },
+  { words: /\b(flip\s*low)\b/i, prefers: [/^flip low$/] },
+  { words: /\b(flip\s*date|green\s*flip)\b/i, prefers: [/^flip date$/, /^green flip date$/] },
+  { words: /\b(entry\s*price|entry\s*₹|buy\s*price)\b/i, prefers: [/^entry price$/] },
+  { words: /\b(entry\s*date|buy\s*date)\b/i, prefers: [/^entry date$/] },
+  { words: /\b(exit\s*price|sell\s*price)\b/i, prefers: [/^exit price$/] },
+  { words: /\b(exit\s*date|sell\s*date)\b/i, prefers: [/^exit date$/] },
+  { words: /\b(exit\s*reason|reason)\b/i, prefers: [/^exit reason$/, /^reason$/] },
+  { words: /\b(ctc\s*target|target)\b/i, prefers: [/^ctc target$/, /^target$/] },
+  { words: /\b(ctc\s*date)\b/i, prefers: [/^ctc date$/] },
+  { words: /\b(losses|loss\s*count|haare)\b/i, prefers: [/^losses$/, /^loss$/] },
+  { words: /\b(wins|win\s*count|jeete)\b/i, prefers: [/^wins$/, /^win$/] },
+  { words: /\b(result|outcome)\b/i, prefers: [/^result$/, /^status$/] },
+  { words: /\b(status)\b/i, prefers: [/^status$/, /^result$/] },
+  { words: /\b(symbol|ticker|stock\s*name|scrip)\b/i, prefers: [/^symbol$/, /^ticker$/, /^tradingsymbol$/, /^scrip$/, /^stock$/] },
+  { words: /\b(volume|vol)\b/i, prefers: [/^volume$/, /^vol$/] },
+  { words: /\b(close|closing|ltp)\b/i, prefers: [/^close$/, /^ltp$/, /^price$/] },
+  { words: /\b(open|opening)\b/i, prefers: [/^open$/] },
+  { words: /\b(high)\b/i, prefers: [/^high$/, /^overall max high$/, /^max high$/] },
+  { words: /\b(low)\b/i, prefers: [/^low$/, /^flip low$/] },
+  { words: /\b(date|datetime|time)\b/i, prefers: [/^date$/, /^datetime$/, /^flip date$/, /^entry date$/, /^exit date$/, /^timestamp$/] },
+  { words: /\b(price|amount|cost|value|total|qty|quantity|score)\b/i, prefers: [/^price$/, /^amount$/, /^cost$/, /^value$/, /^total$/, /^qty$/, /^quantity$/, /^score$/] },
+];
+
+function normColName(s: string): string {
+  return String(s || '')
+    .replace(/^\uFEFF/, '')
+    .toLowerCase()
+    .replace(/[_/\-]+/g, ' ')
+    .replace(/[^a-z0-9%\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanCsvSym(s: string): string {
+  return String(s || '')
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .replace(/\.(NS|BO)$/i, '')
+    .replace(/-(EQ|BE)$/i, '')
+    .toUpperCase();
+}
+
+function toCsvNum(raw: string): number {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[₹$,%\s]/g, '')
+    .replace(/^\+/, '')
+    .replace(/^\u2212/, '-');
+  if (!s || s === '-' || s === '.' || s === '—' || /^(na|n\/a|null|none|nan|inf|-inf)$/i.test(s)) {
+    return NaN;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function fmtCsvNum(n: number): string {
+  if (!Number.isFinite(n)) return '—';
+  if (Math.abs(n) >= 1e7) return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  if (Number.isInteger(n)) return String(n);
+  return n.toFixed(2);
+}
+
+function csvMedian(nums: number[]): number {
+  if (!nums.length) return NaN;
+  const sorted = nums.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function detectDelimiter(headerLine: string): string {
+  const candidates = [',', '\t', ';'];
+  let best = ',', bestScore = -1;
+  for (const d of candidates) {
+    let inQ = false, count = 0;
+    for (let i = 0; i < headerLine.length; i++) {
+      const ch = headerLine[i];
+      if (ch === '"') inQ = !inQ;
+      else if (ch === d && !inQ) count++;
+    }
+    if (count > bestScore) { bestScore = count; best = d; }
+  }
+  return best;
+}
+
+function splitCsvLine(line: string, delim: string): string[] {
+  if (!line.includes('"')) return line.split(delim);
+  const out: string[] = [];
+  let cur = '', inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQ = !inQ;
+    } else if (ch === delim && !inQ) {
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+function isDateLikeStr(v: string): boolean {
+  return /^\d{4}[-/]\d{2}[-/]\d{2}/.test(v) || /^\d{2}[-/]\d{2}[-/]\d{4}/.test(v);
+}
+
+function isIndexLikeCol(normName: string): boolean {
+  return /^(#|id|idx|index|sr|sr no|sno|s no|sl no)$/.test(normName);
+}
+
+function parseCsvDataset(name: string, text: string): ChatCsvDataset | null {
+  const cleanText = text.replace(/^\uFEFF/, '');
+  const len = cleanText.length;
+  let pos = 0;
+  const nextLine = (): string | null => {
+    if (pos >= len) return null;
+    const nl = cleanText.indexOf('\n', pos);
+    const end = nl === -1 ? len : nl;
+    let line = cleanText.slice(pos, end);
+    pos = nl === -1 ? len : nl + 1;
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    return line;
+  };
+
+  let headerLine: string | null = null;
+  while ((headerLine = nextLine()) !== null) {
+    if (headerLine.trim()) break;
+  }
+  if (!headerLine) return null;
+
+  const delimiter = detectDelimiter(headerLine);
+  const headers = splitCsvLine(headerLine, delimiter).map(h => h.replace(/^\uFEFF/, '').trim() || 'Col');
+  if (headers.length < 2) return null;
+  const normHeaders = headers.map(normColName);
+
+  const rows: string[][] = [];
+  let truncated = false;
+  let line: string | null;
+  while ((line = nextLine()) !== null) {
+    if (!line.trim()) continue;
+    if (rows.length >= MAX_CSV_ROWS) { truncated = true; break; }
+    const vals = splitCsvLine(line, delimiter);
+    const row = new Array<string>(headers.length);
+    for (let i = 0; i < headers.length; i++) {
+      row[i] = i < vals.length ? vals[i].trim() : '';
+    }
+    rows.push(row);
+  }
+  if (!rows.length) return null;
+
+  const findExact = (re: RegExp) => normHeaders.findIndex(h => re.test(h));
+  let symCol = findExact(/^(symbol|ticker|tradingsymbol|scrip|stock symbol|nse symbol|stock)$/);
+  if (symCol === -1) symCol = findExact(/^(company|name)$/);
+  const dateCol = findExact(/^(date|datetime|timestamp|flip date|green flip date|entry date|exit date|time)$/);
+  const pnlPctCol = findExact(/^(pnl pct|pnl%|pnl)$/);
+  const resultCol = findExact(/^(result|status)$/);
+  const ctcHitCol = findExact(/^(ctc hit)$/);
+  const exitReasonCol = findExact(/^(exit reason)$/);
+
+  const looksLikeOhlc =
+    findExact(/^open$/) !== -1 &&
+    findExact(/^high$/) !== -1 &&
+    findExact(/^low$/) !== -1 &&
+    findExact(/^close$/) !== -1 &&
+    dateCol !== -1;
+  const looksLikeTrades =
+    (findExact(/^entry date$/) !== -1 || findExact(/^flip date$/) !== -1 || findExact(/^green flip date$/) !== -1) &&
+    findExact(/^exit date$/) !== -1;
+  const looksLikeSummary =
+    symCol !== -1 &&
+    (findExact(/^total trades$/) !== -1 || findExact(/^compounded return pct$/) !== -1 || findExact(/^win rate pct$/) !== -1);
+
+  const sampleCount = Math.min(rows.length, 500);
+  const types: CsvColType[] = headers.map((_, ci) => {
+    let nonEmpty = 0, numOk = 0, dateOk = 0;
+    for (let ri = 0; ri < sampleCount; ri++) {
+      const v = rows[ri][ci];
+      if (!v) continue;
+      nonEmpty++;
+      if (!Number.isNaN(toCsvNum(v))) numOk++;
+      if (isDateLikeStr(v)) dateOk++;
+    }
+    if (!nonEmpty) return 'text';
+    if (dateOk / nonEmpty >= 0.7) return 'date';
+    if (numOk / nonEmpty >= 0.75) return 'number';
+    return 'text';
+  });
+
+  const stats: Record<number, CsvColStat> = {};
+  for (let ci = 0; ci < headers.length; ci++) {
+    if (types[ci] !== 'number') continue;
+    let count = 0, sum = 0, min = Infinity, max = -Infinity, minLabel = '', maxLabel = '';
+    for (let ri = 0; ri < rows.length; ri++) {
+      const v = toCsvNum(rows[ri][ci]);
+      if (Number.isNaN(v)) continue;
+      const lbl = symCol !== -1 && rows[ri][symCol]
+        ? cleanCsvSym(rows[ri][symCol])
+        : (dateCol !== -1 ? rows[ri][dateCol] : `Row ${ri + 1}`);
+      count++;
+      sum += v;
+      if (v < min) { min = v; minLabel = lbl; }
+      if (v > max) { max = v; maxLabel = lbl; }
+    }
+    if (count > 0) {
+      stats[ci] = { count, sum, avg: sum / count, min, max, minLabel, maxLabel };
+    }
+  }
+
+  const uniqueSymbols = new Set<string>();
+  if (symCol !== -1) {
+    for (let ri = 0; ri < rows.length; ri++) {
+      const s = cleanCsvSym(rows[ri][symCol]);
+      if (s) {
+        uniqueSymbols.add(s);
+        lastKnownSymbols.add(s);
+      }
+    }
+  }
+
+  let minDate = '', maxDate = '';
+  if (dateCol !== -1) {
+    for (let ri = 0; ri < rows.length; ri++) {
+      const d = rows[ri][dateCol];
+      if (!d) continue;
+      if (!minDate || d < minDate) minDate = d;
+      if (!maxDate || d > maxDate) maxDate = d;
+    }
+  }
+
+  return {
+    id: uid('csv'),
+    name,
+    delimiter,
+    headers,
+    normHeaders,
+    types,
+    rows,
+    rowCount: rows.length,
+    truncated,
+    symCol,
+    dateCol,
+    pnlPctCol,
+    resultCol,
+    ctcHitCol,
+    exitReasonCol,
+    looksLikeOhlc,
+    looksLikeTrades,
+    looksLikeSummary,
+    uniqueSymbols,
+    stats,
+    minDate,
+    maxDate,
+    uploadedAt: Date.now(),
+  };
+}
+
+function getBucket(chatId: string): ChatCsvBucket | undefined {
+  return chatCsvStore.get(chatId);
+}
+
+export function getChatCsvList(chatId: string): ChatCsvDataset[] {
+  return getBucket(chatId)?.items ?? [];
+}
+
+export function getActiveChatCsv(chatId?: string): ChatCsvDataset | null {
+  if (!chatId) return null;
+  const b = getBucket(chatId);
+  if (!b || !b.items.length) return null;
+  return b.items.find(x => x.id === b.activeId) ?? b.items[b.items.length - 1];
+}
+
+export function hasChatCsv(chatId?: string): boolean {
+  return !!getActiveChatCsv(chatId);
+}
+
+export function setActiveChatCsvId(chatId: string, csvId: string): void {
+  const b = getBucket(chatId);
+  if (b && b.items.some(x => x.id === csvId)) b.activeId = csvId;
+}
+
+export function removeChatCsv(chatId: string, csvId: string): void {
+  const b = getBucket(chatId);
+  if (!b) return;
+  b.items = b.items.filter(x => x.id !== csvId);
+  b.lastFiles = b.lastFiles.filter(f => !b.items.every(x => x.name !== f.name) || b.items.length > 0);
+  if (!b.items.length) {
+    chatCsvStore.delete(chatId);
+  } else if (b.activeId === csvId) {
+    b.activeId = b.items[b.items.length - 1].id;
+  }
+}
+
+export function clearChatCsvs(chatId: string): void {
+  chatCsvStore.delete(chatId);
+}
+
+export function getLastUploadedCsvFiles(chatId: string): File[] {
+  return getBucket(chatId)?.lastFiles ?? [];
+}
+
+export async function attachChatCsvFiles(
+  chatId: string,
+  files: File[]
+): Promise<{ added: ChatCsvDataset[]; failed: string[] }> {
+  const added: ChatCsvDataset[] = [];
+  const failed: string[] = [];
+  let bucket = chatCsvStore.get(chatId);
+  if (!bucket) {
+    bucket = { items: [], activeId: '', lastFiles: [] };
+    chatCsvStore.set(chatId, bucket);
+  }
+
+  for (const f of files) {
+    try {
+      const txt = await f.text();
+      const ds = parseCsvDataset(f.name, txt);
+      if (!ds) {
+        failed.push(`${f.name} (valid CSV header + rows nahi mile)`);
+        continue;
+      }
+      const existingIdx = bucket.items.findIndex(x => x.name === ds.name);
+      if (existingIdx >= 0) bucket.items[existingIdx] = ds;
+      else bucket.items.push(ds);
+      bucket.activeId = ds.id;
+      bucket.lastFiles = [
+        ...bucket.lastFiles.filter(prev => prev.name !== f.name),
+        f,
+      ];
+      added.push(ds);
+    } catch (e) {
+      failed.push(`${f.name} (${e instanceof Error ? e.message : 'read error'})`);
+    }
+  }
+
+  if (!bucket.items.length) chatCsvStore.delete(chatId);
+  return { added, failed };
+}
+
+function defaultMetricCol(ds: ChatCsvDataset): number {
+  const prefs = [
+    /^compounded return pct$/,
+    /^return pct$/,
+    /^pnl pct$/,
+    /^win rate pct$/,
+    /^overall max high$/,
+    /^max high$/,
+    /^ctc hit rate pct$/,
+    /^avg trade pct$/,
+    /^close$/,
+    /^total trades$/,
+    /^amount$/,
+    /^price$/,
+    /^value$/,
+  ];
+  for (const re of prefs) {
+    const idx = ds.normHeaders.findIndex((h, i) => ds.types[i] === 'number' && re.test(h));
+    if (idx !== -1) return idx;
+  }
+  const fallback = ds.headers.findIndex((_, i) => ds.types[i] === 'number' && !isIndexLikeCol(ds.normHeaders[i]));
+  return fallback !== -1 ? fallback : ds.headers.findIndex((_, i) => ds.types[i] === 'number');
+}
+
+function resolveCol(ds: ChatCsvDataset, q: string, preferNumeric = false): number {
+  const nq = normColName(q);
+
+  // 1) Longest exact header match inside query
+  const order = ds.normHeaders.map((h, i) => ({ h, i })).filter(x => x.h.length >= 2).sort((a, b) => b.h.length - a.h.length);
+  for (const { h, i } of order) {
+    if (preferNumeric && ds.types[i] !== 'number') continue;
+    const re = new RegExp(`(?:^|\\s)${escapeRe(h)}(?:$|\\s)`);
+    if (re.test(nq)) return i;
+  }
+
+  // 2) Synonym table
+  for (const syn of COL_SYNONYMS) {
+    if (!syn.words.test(q)) continue;
+    for (const p of syn.prefers) {
+      const idx = ds.normHeaders.findIndex((h, i) => p.test(h) && (!preferNumeric || ds.types[i] === 'number'));
+      if (idx !== -1) return idx;
+    }
+  }
+
+  // 3) Token overlap
+  const qTokens = new Set(nq.split(' ').filter(t => t.length >= 3));
+  let bestIdx = -1, bestScore = 0;
+  for (let i = 0; i < ds.normHeaders.length; i++) {
+    if (preferNumeric && ds.types[i] !== 'number') continue;
+    const hTokens = ds.normHeaders[i].split(' ').filter(t => t.length >= 2);
+    let score = 0;
+    for (const ht of hTokens) if (qTokens.has(ht)) score += ht.length;
+    if (score > bestScore) { bestScore = score; bestIdx = i; }
+  }
+  if (bestIdx !== -1 && bestScore >= 3) return bestIdx;
+
+  return preferNumeric ? defaultMetricCol(ds) : -1;
+}
+
+export function formatCsvWelcome(added: ChatCsvDataset[], failed: string[]): string {
+  const parts: string[] = [];
+  for (const ds of added) {
+    const kind = ds.looksLikeSummary
+      ? 'Backtest Summary'
+      : ds.looksLikeTrades
+        ? 'Backtest Trades'
+        : ds.looksLikeOhlc
+          ? 'OHLC Candles'
+          : 'Custom CSV';
+    const metaBits = [
+      `${ds.rowCount.toLocaleString('en-IN')} rows`,
+      `${ds.headers.length} columns`,
+      ...(ds.symCol !== -1 ? [`${ds.uniqueSymbols.size} unique symbols`] : []),
+      ...(ds.minDate && ds.maxDate ? [`${ds.minDate} → ${ds.maxDate}`] : []),
+      ...(ds.truncated ? ['first 2,50,000 rows loaded'] : []),
+    ];
+    const metricIdx = defaultMetricCol(ds);
+    const metricLine = metricIdx !== -1 && ds.stats[metricIdx]
+      ? `\nKey (${ds.headers[metricIdx]}): min ${fmtCsvNum(ds.stats[metricIdx].min)} · avg ${fmtCsvNum(ds.stats[metricIdx].avg)} · max ${fmtCsvNum(ds.stats[metricIdx].max)} (${ds.stats[metricIdx].maxLabel})`
+      : '';
+    parts.push(
+      `📄 ${ds.name} load ho gayi (${kind})\n${metaBits.join(' · ')}\nColumns: ${ds.headers.join(', ')}${metricLine}\n\nAb seedha kuch bhi poochho — e.g. kisi stock ka naam, "top 10 return", "win rate > 50", "total trades", "CTC hit YES", ya comparison ("A vs B").`
+    );
+  }
+  if (failed.length) {
+    parts.push(`⚠ Load nahi hui: ${failed.join(' | ')}`);
+  }
+
+  let chips = '';
+  const latest = added[added.length - 1];
+  if (latest) {
+    const chipList: string[] = [
+      '[[📋 Summary|csv summary]]',
+      '[[🗂 Columns|csv columns]]',
+      '[[🏆 Top 10|top 10]]',
+      '[[📉 Bottom 10|bottom 10]]',
+    ];
+    const sampleSym = latest.uniqueSymbols.values().next().value;
+    if (sampleSym) chipList.push(`[[🔎 ${sampleSym}|${sampleSym} ki detail]]`);
+    if (latest.looksLikeOhlc) chipList.push('[[📥 Save to Charts|import csv to charts]]');
+    chips = '\n' + chipList.join(' ');
+  }
+  return parts.join('\n\n') + chips;
+}
+
+interface CsvFilter {
+  desc: string;
+  test: (row: string[]) => boolean;
+}
+
+function makeCmpTest(col: number, op: string, target: number): (row: string[]) => boolean {
+  return (row: string[]) => {
+    const v = toCsvNum(row[col]);
+    if (Number.isNaN(v)) return false;
+    if (op === '>') return v > target;
+    if (op === '>=') return v >= target;
+    if (op === '<') return v < target;
+    if (op === '<=') return v <= target;
+    if (op === '!=') return v !== target;
+    return v === target;
+  };
+}
+
+function extractCsvSymbols(ds: ChatCsvDataset, rawQuery: string): string[] {
+  if (ds.symCol === -1 || !ds.uniqueSymbols.size) return [];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const re = /(?:^|[^A-Za-z0-9&._-])([A-Za-z0-9][A-Za-z0-9&._-]{1,22})(?=$|[^A-Za-z0-9&._-])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawQuery)) !== null) {
+    const cand = cleanCsvSym(m[1]);
+    if (!cand || seen.has(cand) || CSV_SHORT_STOPWORDS.has(cand)) continue;
+    if (ds.uniqueSymbols.has(cand)) {
+      seen.add(cand);
+      found.push(cand);
+    }
+  }
+  return found;
+}
+
+function extractCsvFilters(ds: ChatCsvDataset, rawQuery: string): { filters: CsvFilter[]; usedCols: Set<number> } {
+  const filters: CsvFilter[] = [];
+  const usedCols = new Set<number>();
+  const q = rawQuery.trim();
+  const seenKey = new Set<string>();
+  const addFilter = (key: string, desc: string, col: number, test: (row: string[]) => boolean) => {
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    if (col >= 0) usedCols.add(col);
+    filters.push({ desc, test });
+  };
+
+  // 1) Range filters: "between 10 and 50" / "10 se 50 ke beech"
+  const betweenRe = /(?:([a-zA-Z_% ]{2,28})\s+)?(?:between|from)\s+(-?\d+(?:\.\d+)?)\s*%?\s*(?:and|to|aur|-)\s*(-?\d+(?:\.\d+)?)\s*%?/i;
+  const bm = betweenRe.exec(q);
+  if (bm) {
+    const lo = Math.min(Number(bm[2]), Number(bm[3]));
+    const hi = Math.max(Number(bm[2]), Number(bm[3]));
+    const col = resolveCol(ds, bm[1] || q, true);
+    if (col !== -1) {
+      addFilter(`btw_${col}_${lo}_${hi}`, `${ds.headers[col]} ${lo}..${hi}`, col, row => {
+        const v = toCsvNum(row[col]);
+        return !Number.isNaN(v) && v >= lo && v <= hi;
+      });
+    }
+  }
+  const hindiBtwRe = /([a-zA-Z_% ]{2,28}?)?\s*(-?\d+(?:\.\d+)?)\s*%?\s*se\s+(-?\d+(?:\.\d+)?)\s*%?\s*(?:ke\s*beech|tak)/i;
+  const hbm = hindiBtwRe.exec(q);
+  if (hbm) {
+    const lo = Math.min(Number(hbm[2]), Number(hbm[3]));
+    const hi = Math.max(Number(hbm[2]), Number(hbm[3]));
+    const col = resolveCol(ds, hbm[1] || q, true);
+    if (col !== -1) {
+      addFilter(`btw_${col}_${lo}_${hi}`, `${ds.headers[col]} ${lo}..${hi}`, col, row => {
+        const v = toCsvNum(row[col]);
+        return !Number.isNaN(v) && v >= lo && v <= hi;
+      });
+    }
+  }
+
+  // 2) Symbol operator filters: "return > 100", "win rate >= 50%", "pnl < 0"
+  const opRe = /([A-Za-z][A-Za-z0-9_% ]{1,26}?)\s*(>=|<=|!=|==|>|<|=)\s*(-?\d+(?:\.\d+)?)\s*%?/g;
+  let om: RegExpExecArray | null;
+  while ((om = opRe.exec(q)) !== null) {
+    const col = resolveCol(ds, om[1], true);
+    const op = om[2] === '==' ? '=' : om[2];
+    const num = Number(om[3]);
+    if (col !== -1 && Number.isFinite(num)) {
+      addFilter(`op_${col}_${op}_${num}`, `${ds.headers[col]} ${op} ${num}`, col, makeCmpTest(col, op, num));
+    }
+  }
+
+  // 3) Hindi/English word comparisons: "return 100 se zyada", "win 40 se kam", "above 50%"
+  const hiOpRe = /([A-Za-z][A-Za-z0-9_% ]{1,26}?)\s+(-?\d+(?:\.\d+)?)\s*%?\s+se\s+(zyada|jyada|bada|upar|adhik|kam|chota|chhota|niche|neeche)/gi;
+  let hm: RegExpExecArray | null;
+  while ((hm = hiOpRe.exec(q)) !== null) {
+    const col = resolveCol(ds, hm[1], true);
+    const num = Number(hm[2]);
+    const op = /^(zyada|jyada|bada|upar|adhik)$/i.test(hm[3]) ? '>' : '<';
+    if (col !== -1 && Number.isFinite(num)) {
+      addFilter(`op_${col}_${op}_${num}`, `${ds.headers[col]} ${op} ${num}`, col, makeCmpTest(col, op, num));
+    }
+  }
+
+  if (!filters.length) {
+    const enOpRe = /\b(above|over|more\s+than|greater\s+than|at\s+least|below|under|less\s+than|at\s+most)\s+(-?\d+(?:\.\d+)?)\s*%?/i;
+    const em = enOpRe.exec(q);
+    if (em) {
+      const col = resolveCol(ds, q.slice(0, em.index) + ' ' + q.slice(em.index + em[0].length), true);
+      const phrase = em[1].toLowerCase().replace(/\s+/g, ' ');
+      const op = phrase === 'at least' ? '>=' : phrase === 'at most' ? '<=' : /^(above|over|more than|greater than)$/.test(phrase) ? '>' : '<';
+      const num = Number(em[2]);
+      if (col !== -1 && Number.isFinite(num)) {
+        addFilter(`op_${col}_${op}_${num}`, `${ds.headers[col]} ${op} ${num}`, col, makeCmpTest(col, op, num));
+      }
+    }
+    const plusRe = /(-?\d+(?:\.\d+)?)\s*%?\s*\+/;
+    const pm = plusRe.exec(q);
+    if (pm && !filters.length) {
+      const col = resolveCol(ds, q, true);
+      const num = Number(pm[1]);
+      if (col !== -1 && Number.isFinite(num)) {
+        addFilter(`op_${col}_>=_${num}`, `${ds.headers[col]} >= ${num}`, col, makeCmpTest(col, '>=', num));
+      }
+    }
+  }
+
+  // 4) Categorical filters for common trading columns
+  if (ds.resultCol !== -1) {
+    const rc = ds.resultCol;
+    const askingWinMetric = /\bwin\s*(?:rate|%|pct|count)\b/i.test(q);
+    const askingLossMetric = /\bloss\s*(?:rate|%|pct|count)\b/i.test(q);
+    if (/\b(?:result\s*=?\s*win|winning\s+trades?|win\s+trades?|sirf\s+win)\b/i.test(q) || (!askingWinMetric && /\bwin\b/i.test(q) && /\b(trades?|rows?|sirf|only|show|list|dikhao|kitne)\b/i.test(q))) {
+      addFilter(`res_WIN`, `${ds.headers[rc]} = WIN`, rc, r => r[rc].toUpperCase() === 'WIN');
+    } else if (/\b(?:result\s*=?\s*loss|losing\s+trades?|loss\s+trades?|sirf\s+loss)\b/i.test(q) || (!askingLossMetric && /\bloss(?:es)?\b/i.test(q) && /\b(trades?|rows?|sirf|only|show|list|dikhao|kitne)\b/i.test(q))) {
+      addFilter(`res_LOSS`, `${ds.headers[rc]} = LOSS`, rc, r => r[rc].toUpperCase() === 'LOSS');
+    } else if (/\b(?:result\s*=?\s*ctc|ctc\s+result)\b/i.test(q)) {
+      addFilter(`res_CTC`, `${ds.headers[rc]} = CTC`, rc, r => r[rc].toUpperCase() === 'CTC');
+    }
+  }
+
+  if (ds.ctcHitCol !== -1) {
+    const cc = ds.ctcHitCol;
+    if (/\bctc[\s_-]*hit\b.*\b(no|nahi|not|miss|fail)\b|\b(no|nahi)\b.*\bctc[\s_-]*hit\b|\bctc\s+nahi\b/i.test(q)) {
+      addFilter('ctc_NO', `${ds.headers[cc]} = NO`, cc, r => r[cc].toUpperCase() === 'NO');
+    } else if (/\bctc[\s_-]*hit\b.*\b(yes|hua|true|hit)\b|\bctc\s*yes\b/i.test(q)) {
+      addFilter('ctc_YES', `${ds.headers[cc]} = YES`, cc, r => r[cc].toUpperCase() === 'YES');
+    }
+  }
+
+  if (ds.exitReasonCol !== -1) {
+    const ec = ds.exitReasonCol;
+    if (/\bctc[\s_-]*sl\b/i.test(q) && !/\b(exits?|count|kitne)\b/i.test(q.replace(/ctc[\s_-]*sl/i, '')) || /\bctc[\s_-]*sl\b.*\b(rows?|trades?|sirf|only|list|dikhao|kitne)\b/i.test(q)) {
+      if (ds.normHeaders[ec] === 'exit reason') {
+        addFilter('ex_CTCSL', `${ds.headers[ec]} = CTC_SL`, ec, r => r[ec].toUpperCase() === 'CTC_SL');
+      }
+    } else if (/\bst[\s_-]*red\b/i.test(q)) {
+      addFilter('ex_STRED', `${ds.headers[ec]} = ST_RED`, ec, r => r[ec].toUpperCase() === 'ST_RED');
+    }
+  }
+
+  // 5) Explicit text equality: "col = text"
+  const txtEqRe = /([A-Za-z][A-Za-z0-9_ ]{1,24}?)\s*=\s*([A-Za-z][A-Za-z0-9_-]{1,24})/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = txtEqRe.exec(q)) !== null) {
+    const col = resolveCol(ds, tm[1], false);
+    if (col !== -1 && ds.types[col] !== 'number') {
+      const target = tm[2].toUpperCase();
+      addFilter(`eq_${col}_${target}`, `${ds.headers[col]} = ${tm[2]}`, col, r => r[col].toUpperCase().includes(target));
+    }
+  }
+
+  // 6) Date filters
+  if (ds.dateCol !== -1) {
+    const dc = ds.dateCol;
+    const dm = /\b(\d{4}-\d{2}-\d{2})\b/.exec(q);
+    if (dm) {
+      addFilter(`dt_${dm[1]}`, `${ds.headers[dc]} starts ${dm[1]}`, dc, r => r[dc].startsWith(dm[1]));
+    } else {
+      const mm = /\b(\d{4}-\d{2})\b/.exec(q);
+      if (mm) {
+        addFilter(`dt_${mm[1]}`, `${ds.headers[dc]} in ${mm[1]}`, dc, r => r[dc].startsWith(mm[1]));
+      } else if (/\b(latest\s+date|aaj|last\s+day|pichli\s+date)\b/i.test(q) && ds.maxDate) {
+        const day = ds.maxDate.slice(0, 10);
+        addFilter(`dt_${day}`, `${ds.headers[dc]} = ${day}`, dc, r => r[dc].startsWith(day));
+      }
+    }
+  }
+
+  return { filters, usedCols };
+}
+
+function summarizeTradeSubset(ds: ChatCsvDataset, indices: number[]): string[] {
+  const lines: string[] = [];
+  if (ds.resultCol !== -1) {
+    const counts = new Map<string, number>();
+    for (const ri of indices) {
+      const v = (ds.rows[ri][ds.resultCol] || 'BLANK').toUpperCase();
+      counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    const parts = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`);
+    if (parts.length) lines.push(`Breakdown (${ds.headers[ds.resultCol]}): ${parts.join(' | ')}`);
+  }
+  if (ds.ctcHitCol !== -1) {
+    let yes = 0, no = 0;
+    for (const ri of indices) {
+      const v = ds.rows[ri][ds.ctcHitCol].toUpperCase();
+      if (v === 'YES') yes++;
+      else if (v === 'NO') no++;
+    }
+    if (yes + no > 0) lines.push(`CTC Hits: ${yes} / ${yes + no} (${((yes / (yes + no)) * 100).toFixed(2)}%)`);
+  }
+  if (ds.exitReasonCol !== -1) {
+    let ctcSl = 0, stRed = 0;
+    for (const ri of indices) {
+      const v = ds.rows[ri][ds.exitReasonCol].toUpperCase();
+      if (v === 'CTC_SL') ctcSl++;
+      else if (v === 'ST_RED') stRed++;
+    }
+    if (ctcSl + stRed > 0) lines.push(`Exits: CTC_SL ${ctcSl} | ST_RED ${stRed}`);
+  }
+  if (ds.pnlPctCol !== -1) {
+    let comp = 1, n = 0, sum = 0;
+    for (const ri of indices) {
+      const v = toCsvNum(ds.rows[ri][ds.pnlPctCol]);
+      if (!Number.isNaN(v)) { comp *= (1 + v / 100); sum += v; n++; }
+    }
+    if (n > 0) {
+      const compPct = (comp - 1) * 100;
+      lines.push(`Compounded (${ds.headers[ds.pnlPctCol]}): ${compPct >= 0 ? '+' : ''}${compPct.toFixed(2)}% | Avg: ${(sum / n).toFixed(2)}%`);
+    }
+  }
+  return lines;
+}
+
+function formatCompactRow(ds: ChatCsvDataset, rowIdx: number, maxCols = 8): string {
+  const row = ds.rows[rowIdx];
+  const pick: number[] = [];
+  const push = (i: number) => { if (i >= 0 && i < ds.headers.length && !pick.includes(i)) pick.push(i); };
+  push(ds.symCol);
+  push(ds.dateCol);
+  const metric = defaultMetricCol(ds);
+  push(metric);
+  for (let i = 0; i < ds.headers.length && pick.length < maxCols; i++) {
+    if (!isIndexLikeCol(ds.normHeaders[i])) push(i);
+  }
+  return pick.map(i => `${ds.headers[i]}: ${row[i] || '—'}`).join(' | ');
+}
+
+function formatFullRowCard(ds: ChatCsvDataset, rowIdx: number): string {
+  const row = ds.rows[rowIdx];
+  return ds.headers.map((h, i) => `• ${h}: ${row[i] || '—'}`).join('\n');
+}
+
+function isExplicitLiveQuery(text: string): boolean {
+  return /^live\s+/i.test(text.trim()) || /\b(live\s+screener|live\s+market|live\s+scan)\b/i.test(text);
+}
+
+export interface CsvQueryResult {
+  localText: string;
+  aiPrompt: string;
+  needsAI: boolean;
+  chips: string;
+  matchedSymbols: string[];
+}
+
+export function runCsvQuery(ds: ChatCsvDataset, rawQuery: string): CsvQueryResult {
+  const q = rawQuery.trim();
+  const nq = q.toLowerCase();
+
+  const wantsColumns = /\b(columns?|headers?|fields?|schema|kaun\s*se\s+column)\b/i.test(q);
+  const wantsMissing = /\b(missing|empty|blank|khali|null)\b/i.test(q);
+  const wantsDupes = /\b(duplicates?|double\s+entries|repeated)\b/i.test(q);
+  const wantsOverview = /\b(csv\s+summary|overview|file\s+info|file\s+detail|is\s+file\s+me)\b/i.test(q) || /^summary$/i.test(q);
+  const wantsGroup = /\b(group\s*by|breakdown|distribution|value\s*counts?|kitne\s+win|kitne\s+loss)\b/i.test(q);
+  const wantsCompare = /\b(compare|vs|versus)\b/i.test(q);
+  const wantsAIReason = /\b(explain|samjhao|insight|suggest|recommend|strategy|analyse|analyze|best\s+stock|consistent|risk|kyu|kyun|why|kaise|kaisa|kaisi|advice|review|plan)\b/i.test(q);
+
+  const matchedSyms = extractCsvSymbols(ds, q);
+  const { filters } = extractCsvFilters(ds, q);
+
+  // Extract limit like "top 15", "bottom 5", "first 20"
+  const limMatch = /\b(?:top|bottom|best|worst|highest|lowest|first|last|latest|oldest|show|list)\s+(\d{1,2})\b/i.exec(q)
+    || /\b(\d{1,2})\s+(?:stocks?|rows?|trades?|results?)\b/i.exec(q);
+  const limit = Math.max(1, Math.min(50, limMatch ? Number(limMatch[1]) : 10));
+
+  const makeChartChips = (syms: string[], includeSummary = false): string => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const s of syms.slice(0, 6)) {
+      const clean = cleanCsvSym(s);
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(`[[📈 ${clean} Chart|chart ${clean}]]`);
+    }
+    if (includeSummary && !seen.has('CSV_SUM')) {
+      out.push('[[📋 Summary|csv summary]]');
+    }
+    return out.length ? '\n' + out.join(' ') : '';
+  };
+
+  // A) Columns / Schema
+  if (wantsColumns) {
+    const colLines = ds.headers.map((h, i) => {
+      const st = ds.stats[i];
+      const extra = st
+        ? ` | min ${fmtCsvNum(st.min)}, avg ${fmtCsvNum(st.avg)}, max ${fmtCsvNum(st.max)}`
+        : (ds.types[i] === 'date' && i === ds.dateCol && ds.minDate ? ` | ${ds.minDate} → ${ds.maxDate}` : '');
+      return `• ${h} (${ds.types[i]})${extra}`;
+    });
+    const localText = `🗂 ${ds.name} — ${ds.headers.length} columns (${ds.rowCount.toLocaleString('en-IN')} rows):\n${colLines.join('\n')}`;
+    return { localText, aiPrompt: '', needsAI: false, chips: '', matchedSymbols: [] };
+  }
+
+  // B) Missing / Blank values
+  if (wantsMissing) {
+    const lines: string[] = [];
+    for (let ci = 0; ci < ds.headers.length; ci++) {
+      let blanks = 0;
+      for (let ri = 0; ri < ds.rows.length; ri++) if (!ds.rows[ri][ci]) blanks++;
+      if (blanks > 0) lines.push(`• ${ds.headers[ci]}: ${blanks.toLocaleString('en-IN')} blank (${((blanks / ds.rowCount) * 100).toFixed(1)}%)`);
+    }
+    const localText = lines.length
+      ? `🔍 ${ds.name} — Blank/Missing cells:\n${lines.join('\n')}`
+      : `✅ ${ds.name} mein kisi bhi column mein blank/missing value nahi mili (${ds.rowCount.toLocaleString('en-IN')} rows).`;
+    return { localText, aiPrompt: '', needsAI: false, chips: '', matchedSymbols: [] };
+  }
+
+  // C) Duplicate check
+  if (wantsDupes) {
+    const seenRows = new Set<string>();
+    let dupRows = 0;
+    for (const r of ds.rows) {
+      const k = r.join('\x01');
+      if (seenRows.has(k)) dupRows++;
+      else seenRows.add(k);
+    }
+    const lines = [`Exact duplicate rows: ${dupRows.toLocaleString('en-IN')} / ${ds.rowCount.toLocaleString('en-IN')}`];
+    if (ds.symCol !== -1) {
+      const symCounts = new Map<string, number>();
+      for (const r of ds.rows) {
+        const s = cleanCsvSym(r[ds.symCol]);
+        if (s) symCounts.set(s, (symCounts.get(s) || 0) + 1);
+      }
+      const multi = [...symCounts.entries()].filter(([, c]) => c > 1).sort((a, b) => b[1] - a[1]);
+      lines.push(`Unique symbols: ${symCounts.size} | Repeated symbols: ${multi.length}`);
+      if (multi.length) {
+        lines.push('Top repeated: ' + multi.slice(0, 10).map(([s, c]) => `${s} (${c})`).join(', '));
+      }
+    }
+    return { localText: `🔎 ${ds.name} — Duplicate Check:\n${lines.join('\n')}`, aiPrompt: '', needsAI: false, chips: '', matchedSymbols: [] };
+  }
+
+  // D) Overview / Summary
+  if (wantsOverview && !matchedSyms.length && !filters.length) {
+    const lines: string[] = [
+      `📋 ${ds.name} — Full Summary`,
+      `Rows: ${ds.rowCount.toLocaleString('en-IN')} | Columns: ${ds.headers.length}${ds.symCol !== -1 ? ` | Unique symbols: ${ds.uniqueSymbols.size}` : ''}`,
+    ];
+    if (ds.minDate && ds.maxDate) lines.push(`Date range: ${ds.minDate} → ${ds.maxDate}`);
+    const allIdx = ds.rows.map((_, i) => i);
+    lines.push(...summarizeTradeSubset(ds, allIdx));
+    lines.push('\nNumeric Stats:');
+    for (let ci = 0; ci < ds.headers.length; ci++) {
+      const st = ds.stats[ci];
+      if (!st || isIndexLikeCol(ds.normHeaders[ci])) continue;
+      lines.push(`• ${ds.headers[ci]}: min ${fmtCsvNum(st.min)} (${st.minLabel}) | avg ${fmtCsvNum(st.avg)} | max ${fmtCsvNum(st.max)} (${st.maxLabel})`);
+    }
+    const metric = defaultMetricCol(ds);
+    const sampleSyms: string[] = [];
+    if (metric !== -1 && ds.symCol !== -1) {
+      const topIdx = allIdx
+        .filter(i => !Number.isNaN(toCsvNum(ds.rows[i][metric])))
+        .sort((a, b) => toCsvNum(ds.rows[b][metric]) - toCsvNum(ds.rows[a][metric]))
+        .slice(0, 5);
+      if (topIdx.length) {
+        lines.push(`\nTop 5 by ${ds.headers[metric]}:`);
+        topIdx.forEach((ri, k) => {
+          sampleSyms.push(ds.rows[ri][ds.symCol]);
+          lines.push(`${k + 1}. ${cleanCsvSym(ds.rows[ri][ds.symCol])} — ${ds.rows[ri][metric]}`);
+        });
+      }
+    }
+    const localText = lines.join('\n');
+    const aiPrompt = `CSV Overview Question: ${q}\nFile: ${ds.name}\n${localText.slice(0, 8500)}\nReply briefly in simple Hindi/English plain text (no ** or \`):`;
+    return { localText, aiPrompt, needsAI: wantsAIReason, chips: makeChartChips(sampleSyms), matchedSymbols: sampleSyms };
+  }
+
+  // E) Compare 2+ symbols
+  if (wantsCompare && matchedSyms.length >= 2 && ds.symCol !== -1) {
+    const blocks: string[] = [`⚖ Compare (${ds.name}): ${matchedSyms.slice(0, 5).join(' vs ')}`];
+    for (const sym of matchedSyms.slice(0, 5)) {
+      const idxs = [];
+      for (let i = 0; i < ds.rows.length; i++) if (cleanCsvSym(ds.rows[i][ds.symCol]) === sym) idxs.push(i);
+      if (!idxs.length) continue;
+      if (idxs.length === 1) {
+        blocks.push(`\n${sym}:\n` + formatFullRowCard(ds, idxs[0]));
+      } else {
+        const sub = summarizeTradeSubset(ds, idxs);
+        blocks.push(`\n${sym} (${idxs.length} rows):\n` + (sub.length ? sub.join('\n') : formatCompactRow(ds, idxs[0])));
+      }
+    }
+    const localText = blocks.join('\n');
+    const aiPrompt = `Compare strictly from CSV (${ds.name}):\n${localText.slice(0, 8500)}\nUser asked: ${q}\nGive a short Hindi/English verdict (plain text, no ** or \`):`;
+    return { localText, aiPrompt, needsAI: true, chips: makeChartChips(matchedSyms, true), matchedSymbols: matchedSyms };
+  }
+
+  // F) Apply symbol + conditional + date filters over ALL rows
+  const symSet = matchedSyms.length ? new Set(matchedSyms) : null;
+  let indices: number[] = [];
+  for (let i = 0; i < ds.rows.length; i++) {
+    const row = ds.rows[i];
+    if (symSet && ds.symCol !== -1 && !symSet.has(cleanCsvSym(row[ds.symCol]))) continue;
+    let ok = true;
+    for (const f of filters) {
+      if (!f.test(row)) { ok = false; break; }
+    }
+    if (ok) indices.push(i);
+  }
+
+  // No matches?
+  if (!indices.length) {
+    const fDesc = [
+      ...(matchedSyms.length ? [`Symbol: ${matchedSyms.join(', ')}`] : []),
+      ...filters.map(f => f.desc),
+    ].join(' AND ');
+    const localText = `🔎 ${ds.name} mein is condition se 0 rows mili (${fDesc || q}).\nTotal rows in file: ${ds.rowCount.toLocaleString('en-IN')}.`;
+    return { localText, aiPrompt: '', needsAI: false, chips: makeChartChips(matchedSyms, true), matchedSymbols: [] };
+  }
+
+  // G) Exact single-symbol card (1 row found -> show EVERY column!)
+  if (matchedSyms.length >= 1 && indices.length === 1 && !wantsGroup) {
+    const sym = ds.symCol !== -1 ? cleanCsvSym(ds.rows[indices[0]][ds.symCol]) : matchedSyms[0];
+    const header = `🔎 ${sym} (${ds.name}):`;
+    const localText = `${header}\n${formatFullRowCard(ds, indices[0])}`;
+    const aiPrompt = `Answer strictly from this CSV row (${ds.name}):\n${localText}\nQuestion: ${q}\nReply concisely in simple Hindi/English plain text (no ** or \`):`;
+    return { localText, aiPrompt, needsAI: wantsAIReason, chips: makeChartChips([sym], true), matchedSymbols: [sym] };
+  }
+
+  // H) Group by / value breakdown
+  if (wantsGroup) {
+    const colCandidates = [
+      resolveCol(ds, q, false),
+      ds.resultCol,
+      ds.exitReasonCol,
+      ds.ctcHitCol,
+      ds.symCol,
+    ].filter((c, i, a) => c !== -1 && a.indexOf(c) === i);
+    const gc = colCandidates.find(c => ds.types[c] !== 'number') ?? colCandidates[0] ?? -1;
+    if (gc !== -1) {
+      const counts = new Map<string, number>();
+      for (const ri of indices) {
+        const val = ds.rows[ri][gc] || 'BLANK';
+        counts.set(val, (counts.get(val) || 0) + 1);
+      }
+      const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+      const localLines = [
+        `📊 Group by ${ds.headers[gc]} (${indices.length.toLocaleString('en-IN')} rows from ${ds.name}):`,
+        ...sorted.slice(0, limit).map(([k, v]) => `• ${k}: ${v.toLocaleString('en-IN')} (${((v / indices.length) * 100).toFixed(2)}%)`),
+      ];
+      if (sorted.length > limit) localLines.push(`… +${sorted.length - limit} aur values`);
+      return {
+        localText: localLines.join('\n'),
+        aiPrompt: '',
+        needsAI: false,
+        chips: makeChartChips(matchedSyms, true),
+        matchedSymbols: matchedSyms,
+      };
+    }
+  }
+
+  // I) Sort / Top N / Bottom N / Aggregation
+  const wantsBottom = /\b(bottom|worst|lowest|min|minimum|smallest|sabse\s+kam|sabse\s+chota|sabse\s+chhota|kam\s+wala)\b/i.test(q);
+  const wantsTop = /\b(top|best|highest|max|maximum|largest|sabse\s+zyada|sabse\s+jyada|sabse\s+bada|zyada\s+wala)\b/i.test(q);
+  const wantsOldest = /\b(oldest|first|purana|purane|start|shuru)\b/i.test(q);
+  const wantsNewest = /\b(newest|latest|recent|last|naya|naye|aakhri|akhri)\b/i.test(q);
+  const wantsSum = /\b(sum|total|kul|jod)\b/i.test(q);
+  const wantsAvg = /\b(avg|average|ausat|mean|median)\b/i.test(q);
+  const wantsCount = /\b(count|kitne|kitna|how\s+many|number\s+of)\b/i.test(q);
+
+  const metricCol = resolveCol(ds, q, true);
+  let sortDesc = '';
+  if ((wantsOldest || wantsNewest) && ds.dateCol !== -1) {
+    const dc = ds.dateCol;
+    const asc = wantsOldest && !wantsNewest;
+    indices.sort((a, b) => asc ? ds.rows[a][dc].localeCompare(ds.rows[b][dc]) : ds.rows[b][dc].localeCompare(ds.rows[a][dc]));
+    sortDesc = `${ds.headers[dc]} (${asc ? 'oldest first' : 'newest first'})`;
+  } else if (metricCol !== -1 && (wantsTop || wantsBottom || !ds.looksLikeTrades || matchedSyms.length === 0)) {
+    const asc = wantsBottom && !wantsTop;
+    indices = indices.slice().sort((a, b) => {
+      const av = toCsvNum(ds.rows[a][metricCol]);
+      const bv = toCsvNum(ds.rows[b][metricCol]);
+      const na = Number.isNaN(av), nb = Number.isNaN(bv);
+      if (na && nb) return 0;
+      if (na) return 1;
+      if (nb) return -1;
+      return asc ? av - bv : bv - av;
+    });
+    sortDesc = `${ds.headers[metricCol]} (${asc ? 'low → high' : 'high → low'})`;
+  } else if (ds.dateCol !== -1) {
+    const dc = ds.dateCol;
+    indices.sort((a, b) => ds.rows[b][dc].localeCompare(ds.rows[a][dc]));
+    sortDesc = `${ds.headers[dc]} (newest first)`;
+  }
+
+  const headBits: string[] = [];
+  if (matchedSyms.length) headBits.push(`Symbol: ${matchedSyms.join(', ')}`);
+  if (filters.length) headBits.push(`Filter: ${filters.map(f => f.desc).join(' AND ')}`);
+  const outLines: string[] = [
+    `📊 ${ds.name} — ${indices.length.toLocaleString('en-IN')} / ${ds.rowCount.toLocaleString('en-IN')} rows matched${headBits.length ? ` (${headBits.join(' | ')})` : ''}`,
+  ];
+
+  // Auto trading summary for multi-row symbol or trades CSV
+  if (ds.looksLikeTrades || matchedSyms.length > 0 || filters.length > 0) {
+    outLines.push(...summarizeTradeSubset(ds, indices));
+  }
+
+  // Exact math if numeric column exists and user asked sum/avg/min/max/count
+  if (metricCol !== -1 && (wantsSum || wantsAvg || wantsTop || wantsBottom || wantsCount || matchedSyms.length > 0 || filters.length > 0)) {
+    const vals: number[] = [];
+    let sum = 0, min = Infinity, max = -Infinity;
+    for (const ri of indices) {
+      const v = toCsvNum(ds.rows[ri][metricCol]);
+      if (!Number.isNaN(v)) {
+        vals.push(v);
+        sum += v;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    if (vals.length > 0) {
+      const avg = sum / vals.length;
+      const med = csvMedian(vals);
+      if (wantsSum || wantsAvg) {
+        outLines.push(`${ds.headers[metricCol]} — Total: ${fmtCsvNum(sum)} | Avg: ${fmtCsvNum(avg)} | Median: ${fmtCsvNum(med)} | Min: ${fmtCsvNum(min)} | Max: ${fmtCsvNum(max)} (${vals.length} valid)`);
+      } else {
+        outLines.push(`${ds.headers[metricCol]} — Avg: ${fmtCsvNum(avg)} | Min: ${fmtCsvNum(min)} | Max: ${fmtCsvNum(max)}`);
+      }
+    }
+  }
+
+  const showRows = indices.slice(0, limit);
+  if (sortDesc) outLines.push(`\nSorted by: ${sortDesc} | Showing ${showRows.length} of ${indices.length.toLocaleString('en-IN')}:`);
+  else outLines.push(`\nShowing ${showRows.length} of ${indices.length.toLocaleString('en-IN')}:`);
+
+  const shownSyms: string[] = [];
+  showRows.forEach((ri, k) => {
+    if (ds.symCol !== -1 && ds.rows[ri][ds.symCol]) shownSyms.push(ds.rows[ri][ds.symCol]);
+    outLines.push(`${k + 1}. ${formatCompactRow(ds, ri)}`);
+  });
+  if (indices.length > showRows.length) {
+    outLines.push(`… aur ${(indices.length - showRows.length).toLocaleString('en-IN')} rows (zyada dekhne ke liye "top 25" ya filter likho)`);
+  }
+
+  const localText = outLines.join('\n');
+  const needsAI = wantsAIReason || (!wantsTop && !wantsBottom && !wantsSum && !wantsAvg && !wantsCount && !matchedSyms.length && !filters.length && q.split(/\s+/).length >= 4);
+
+  // Build compact AI prompt well under server/server.mjs 12,000 char limit
+  const compactSample = indices.slice(0, 20).map(ri => {
+    const obj: Record<string, string> = {};
+    for (let ci = 0; ci < Math.min(ds.headers.length, 10); ci++) {
+      obj[ds.headers[ci]] = ds.rows[ri][ci];
+    }
+    return obj;
+  });
+  const aiPrompt = [
+    `File: ${ds.name} (${ds.rowCount} rows, ${indices.length} matched)`,
+    `Columns: ${ds.headers.join(', ')}`,
+    `Computed exact summary:\n${localText.slice(0, 3000)}`,
+    `Sample matched rows JSON:\n${JSON.stringify(compactSample).slice(0, 5200)}`,
+    `User question: ${q}`,
+    'Answer strictly using the exact CSV data above in simple Hindi/English hybrid plain text (no ** or `). Do not invent numbers.',
+  ].join('\n').slice(0, 10500);
+
+  return {
+    localText,
+    aiPrompt,
+    needsAI,
+    chips: makeChartChips(matchedSyms.length ? matchedSyms : shownSyms, !wantsOverview),
+    matchedSymbols: matchedSyms.length ? matchedSyms : shownSyms,
+  };
+}
+
+/* =========================
  * B: Live AI Screener Logic
  * ========================= */
 export type ScreenItem = {
@@ -155,17 +1265,9 @@ export type RespondOptions = {
   user?: string;
   signal?: AbortSignal;
   refresh?: boolean;
+  chatId?: string;
   onChunk?: (text: string) => void;
 };
-
-const SCREEN_KEYWORDS = [
-  'stock', 'stocks', 'kitne', 'kaun', 'konsa', 'kaunsa', 'naam', 'list',
-  'high', 'low', 'top', 'gainer', 'loser', 'breakout', 'breakdown',
-  'hammer', 'doji', 'shooting', 'star', 'marubozu', 'green', 'red',
-  'pattern', 'candle', 'screen', 'screener', 'scan', 'aaj', 'daily',
-  'close', 'gir', 'gira', 'fall', 'drop', 'drawdown', 'friday', 'monday',
-  'tuesday', 'wednesday', 'thursday', '%'
-];
 
 const STRICT_SCREEN_KEYWORDS = [
   'stocks', 'kitne', 'kaun', 'konsa', 'kaunsa', 'list', 'sector',
@@ -374,8 +1476,88 @@ export async function runBrainQuery(
   };
 }
 
+async function streamAiText(
+  systemPrompt: string,
+  userPrompt: string,
+  opts: RespondOptions,
+  onDelta: (full: string) => void
+): Promise<string | null> {
+  try {
+    const res = await fetch('/api/ai', {
+      method: 'POST',
+      signal: opts.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ashraf': '1',
+      },
+      body: JSON.stringify({
+        system: systemPrompt,
+        user: userPrompt,
+      }),
+    });
+    if (!res.ok) return null;
+    if (!res.body) {
+      const raw = (await res.text()).trim();
+      if (raw) onDelta(raw);
+      return raw || null;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullText = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const delta = parsed?.choices?.[0]?.delta?.content ?? parsed?.text ?? '';
+          if (delta) {
+            fullText += delta;
+            onDelta(fullText);
+          }
+        } catch {
+          fullText += payload;
+          onDelta(fullText);
+        }
+      }
+    }
+    return fullText.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function askAIScreener(query: string, opts: RespondOptions = {}): Promise<string> {
   const cleanQuery = String(query || '').trim();
+
+  // C: Active CSV mode — exact local browser engine + optional AI explanation
+  const activeCsv = opts.chatId ? getActiveChatCsv(opts.chatId) : null;
+  if (activeCsv && !isExplicitLiveQuery(cleanQuery)) {
+    const res = runCsvQuery(activeCsv, cleanQuery);
+    opts.onChunk?.(res.localText + res.chips);
+    if (!res.needsAI || !res.aiPrompt) {
+      return res.localText + res.chips;
+    }
+    const csvSystem =
+      'You are Ashraf AI Trading Pro CSV analyst. Reply concisely in simple Hindi/English hybrid plain text without markdown symbols (no ** or `). Use only the exact CSV numbers provided; do not invent rows or values.';
+    const aiText = await streamAiText(csvSystem, res.aiPrompt, opts, full => {
+      opts.onChunk?.(`${res.localText}\n\nAI Insight:\n${full}${res.chips}`);
+    });
+    if (!aiText) return res.localText + res.chips;
+    return `${res.localText}\n\nAI Insight:\n${aiText}${res.chips}`;
+  }
+
   let finalUserPrompt = opts.user || cleanQuery;
   let fallbackSummary = '';
   let matchedChips = '';
@@ -469,20 +1651,39 @@ export async function askAIScreener(query: string, opts: RespondOptions = {}): P
 /* =========================
  * A: Original Local Charts & Pattern Brain
  * ========================= */
-export function respond(input: string, context: Query, hasRun: boolean, metas: DatasetMeta[]): Reply {
+export function respond(input: string, context: Query, hasRun: boolean, metas: DatasetMeta[], chatId?: string): Reply {
   const t = input.trim(), known = [...new Set(metas.map(d => d.symbol))];
   known.forEach(s => { if (s) lastKnownSymbols.add(s.toUpperCase()); });
   const make = (q: Query, m: Omit<Msg, 'id'|'role'>): Reply => ({ context: q, message: { id: uid(), role: 'ai', ...m } });
   const has = !!context.pattern?.setup.length;
   const explicitTf = detectTf(t);
   const explicitYears = detectYears(t);
-  const wantsPattern = HAS_PATTERN_WORDS.test(t);
+  const wantsPattern = HAS_PATTERN_WORDS.test(t) && !/\bcandle[\s_]*size\b/i.test(t);
   const looksLikePatternAttempt = wantsPattern || PATTERN_ATTEMPT_RE.test(t);
   const isScreenerFilter = SCREENER_FILTER_RE.test(t);
   const isChatQuestion = CHAT_QUESTION_RE.test(t);
   const wordCount = t.split(/\s+/).filter(Boolean).length;
 
   if (HELP.test(t)) return make(context, { kind: 'help' });
+
+  // Active CSV routing: keeps explicit chart/live/pattern commands working while sending CSV queries straight to CSV engine.
+  const activeCsv = chatId ? getActiveChatCsv(chatId) : null;
+  if (activeCsv) {
+    const wantsExplicitChart =
+      /^chart\s+/i.test(t) ||
+      /\b(open\s+chart|show\s+chart|weekly\s+chart|daily\s+chart|monthly\s+chart|chart\s+kholo|chart\s+dikhao)\b/i.test(t) ||
+      (/\bchart\b/i.test(t) && !/\b(csv|file|column|row|summary)\b/i.test(t));
+    const wantsExplicitCsv = /\b(csv|file|column|columns|row|rows|header|headers|summary|total|sum|avg|average|min|max|top|bottom|filter|compare|vs|versus|missing|blank|duplicate|group|breakdown|kitne|kitna|count|detail|details|ctc|pnl|win|loss|trade|trades|return|flip|exit|reason)\b/i.test(t);
+    const bareTickerNotInCsv =
+      /^[A-Z][A-Z0-9&-]{1,19}$/.test(t) &&
+      !CSV_SHORT_STOPWORDS.has(t) &&
+      !activeCsv.uniqueSymbols.has(cleanCsvSym(t));
+
+    if (!wantsExplicitChart && !isExplicitLiveQuery(t) && !(wantsPattern && !wantsExplicitCsv) && !bareTickerNotInCsv) {
+      return make(context, { kind: 'text', text: '', askAI: t });
+    }
+  }
+
   if (RUN.test(t)) return has && context.symbol
     ? make(context, { kind: 'result', query: context })
     : make(context, { kind: 'text', text: has ? 'Kis stock par scan karun? Stock ka naam likhiye.' : 'Pehle pattern batayiye, jaise "3 red candles ke baad green candle".' });
