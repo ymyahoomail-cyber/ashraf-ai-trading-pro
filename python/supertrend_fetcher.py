@@ -81,6 +81,7 @@ def fetch_timeframe(
     total_st_rows = 0
     is_intraday = interval in ("1m", "2m", "5m", "15m", "30m", "60m", "90m", "1h")
     dt_fmt = "%Y-%m-%d %H:%M" if is_intraday else "%Y-%m-%d"
+    auto_adjust = os.getenv("YF_AUTO_ADJUST", "0").strip().lower() in ("1", "true", "yes")
 
     for i in range(0, len(tickers), batch_size):
         batch = tickers[i:i + batch_size]
@@ -89,6 +90,7 @@ def fetch_timeframe(
                 batch,
                 period=period,
                 interval=interval,
+                auto_adjust=auto_adjust,
                 group_by="ticker",
                 progress=False,
                 threads=True,
