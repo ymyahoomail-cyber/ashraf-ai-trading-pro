@@ -20,6 +20,8 @@ def run_backtest(input_csv, initial_capital=100000.0):
             continue
 
         in_trade = False
+        pending_entry = False
+        trigger_high = 0.0
         entry_date = None
         entry_price = 0.0
         sym_trades = []
@@ -28,16 +30,28 @@ def run_backtest(input_csv, initial_capital=100000.0):
             prev_dir = g.loc[i - 1, "Direction"]
             curr_dir = g.loc[i, "Direction"]
             curr_date = g.loc[i, "Date"]
+            curr_high = float(g.loc[i, "High"])
             curr_close = float(g.loc[i, "Close"])
 
-            # BUY signal: Direction -1 se 1 (Bullish flip)
+            # 1. BUY SETUP: Direction -1 se 1 (Bullish flip) -> flip candle ka High mark karo
             if not in_trade and prev_dir == -1 and curr_dir == 1:
-                in_trade = True
-                entry_date = curr_date
-                entry_price = curr_close
+                pending_entry = True
+                trigger_high = curr_high
+                continue
 
-            # SELL signal: Direction 1 se -1 (Bearish flip)
-            elif in_trade and prev_dir == 1 and curr_dir == -1:
+            # 2. PENDING ENTRY CHECK: Jab tak green hai, High break hote hi trigger_high par entry
+            if not in_trade and pending_entry:
+                if curr_dir == -1:
+                    pending_entry = False
+                    trigger_high = 0.0
+                elif curr_high > trigger_high:
+                    in_trade = True
+                    pending_entry = False
+                    entry_date = curr_date
+                    entry_price = trigger_high
+
+            # 3. SELL SIGNAL: Direction 1 se -1 (Bearish flip)
+            if in_trade and prev_dir == 1 and curr_dir == -1:
                 exit_date = curr_date
                 exit_price = curr_close
                 pnl_pct = ((exit_price - entry_price) / entry_price) * 100.0
