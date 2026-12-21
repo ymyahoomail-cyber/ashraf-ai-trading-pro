@@ -1,6 +1,6 @@
 // App shell only. Market data and the /api/ server are never cached.
-const CACHE = 'ashraf-63c099b7af';
-const FILES = ["./","chunk-3RNHDNP5.js","chunk-FB7ZW2PG.js","chunk-Q7SGHH6E.js","chunk-SQCAY33H.js","chunk-UW75IQED.js","icon-192.png","icon-512.png","icon.svg","index.html","main-ZOS2XQTC.js","manifest.webmanifest","scan.worker-6N3QZKUW.js"];
+const CACHE = 'ashraf-8db98b0125';
+const FILES = ["./","chunk-3RNHDNP5.js","chunk-FB7ZW2PG.js","chunk-Q7SGHH6E.js","chunk-SQCAY33H.js","chunk-UW75IQED.js","icon-192.png","icon-512.png","icon.svg","index.html","main-OTCP4LO5.js","manifest.webmanifest","scan.worker-6N3QZKUW.js"];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))));
 // A new version waits until the user taps "Update", so a running session is never broken.
 self.addEventListener('message', e => { if (e.data === 'activate') self.skipWaiting(); });
