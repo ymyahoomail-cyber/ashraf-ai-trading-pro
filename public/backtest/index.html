@@ -47,10 +47,19 @@
     tr:hover td { background: #161b22; }
     .pos { color: #3fb950; font-weight: 600; }
     .neg { color: #f85149; font-weight: 600; }
+    .ctc { color: #e3b341; font-weight: 600; }
     .muted { color: #8b949e; }
     .open-tag {
       display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px;
       background: #1f3d2b; color: #3fb950; border: 1px solid #2ea043; font-weight: 700;
+    }
+    .ctc-tag {
+      display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px;
+      background: #3d2f14; color: #e3b341; border: 1px solid #9e6a03; font-weight: 700;
+    }
+    .no-tag {
+      display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px;
+      background: #21262d; color: #8b949e; border: 1px solid #30363d; font-weight: 700;
     }
     .msg { padding: 20px; text-align: center; color: #8b949e; }
 
@@ -61,7 +70,7 @@
     }
     .modal-bg.open { display: flex; }
     .modal {
-      width: 100%; max-width: 900px; background: #0d1117; border: 1px solid #30363d;
+      width: 100%; max-width: 1200px; background: #0d1117; border: 1px solid #30363d;
       border-radius: 10px; overflow: hidden; margin: auto; box-shadow: 0 12px 36px rgba(0,0,0,0.6);
     }
     .modal-head {
@@ -75,7 +84,7 @@
     }
     .modal-body { padding: 12px 14px; }
     .sum-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
       gap: 6px; margin-bottom: 10px;
     }
     .sum-box {
@@ -143,11 +152,14 @@
       <option value="Win_Rate_Pct">Sort: Win Rate %</option>
       <option value="Total_Trades">Sort: Total Trades</option>
       <option value="Avg_Trade_Pct">Sort: Avg Trade %</option>
+      <option value="CTC_Hits">Sort: CTC Hits</option>
+      <option value="CTC_Hit_Rate_Pct">Sort: CTC Hit Rate %</option>
+      <option value="Overall_Max_High">Sort: Max High ₹</option>
     </select>
   </div>
 
   <div class="info" id="info">Loading...</div>
-  <div class="tap-hint">Kisi bhi stock par tap/click karke saari Green Supertrend dates (Flip + High Break Entry + Exit) dekho.</div>
+  <div class="tap-hint">Kisi bhi stock par tap/click karke saari Green Supertrend dates (Flip Date, Size, CTC, Max High, High Break Entry &amp; Exit) dekho.</div>
 
   <div class="table-wrap">
     <table>
@@ -160,10 +172,14 @@
           <th>Win %</th>
           <th>Return %</th>
           <th>Avg %</th>
+          <th>CTC Hits</th>
+          <th>CTC %</th>
+          <th>CTC SL</th>
+          <th>Max High</th>
         </tr>
       </thead>
       <tbody id="tbody">
-        <tr><td colspan="7" class="msg">Loading data...</td></tr>
+        <tr><td colspan="11" class="msg">Loading data...</td></tr>
       </tbody>
     </table>
   </div>
@@ -241,14 +257,26 @@
       return String(s || "").replace(/\s+00:00:00$/, "").trim();
     }
 
+    function hasVal(v) {
+      return v !== null && v !== undefined && String(v).trim() !== "";
+    }
+
     function fmtNum(v) {
-      return (v === null || v === undefined || Number.isNaN(v)) ? "—" : Number(v).toFixed(2);
+      if (!hasVal(v)) return "—";
+      const n = Number(v);
+      return Number.isNaN(n) ? "—" : n.toFixed(2);
     }
 
     function fmtPct(v) {
-      if (v === null || v === undefined || Number.isNaN(v)) return "—";
+      if (!hasVal(v)) return "—";
       const n = Number(v);
+      if (Number.isNaN(n)) return "—";
       return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+    }
+
+    function csvCell(v) {
+      const s = String(v ?? "");
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     }
 
     function parseCSV(text) {
@@ -282,7 +310,7 @@
       });
     }
 
-    function parseTradesCSV(text) {
+    function parseTradesCSV(text, fallbackSym = "") {
       const bySym = new Map();
       const len = text.length;
       let pos = 0;
@@ -321,35 +349,62 @@
       if (!headerLine) return { bySym, rowCount: 0, header: "" };
       const headers = splitFast(headerLine).map(h => h.replace(/^\uFEFF/, "").trim());
       const low = headers.map(h => h.toLowerCase());
+
       const symIdx = low.indexOf("symbol");
       const entryDateIdx = low.indexOf("entry_date");
-      const flipDateIdx = low.indexOf("green_flip_date");
+      const flipIdx = low.indexOf("flip_date");
+      const greenFlipIdx = low.indexOf("green_flip_date");
+      const flipDateIdx = flipIdx !== -1 ? flipIdx : greenFlipIdx;
       const exitDateIdx = low.indexOf("exit_date");
-      if (symIdx === -1 || (entryDateIdx === -1 && flipDateIdx === -1) || exitDateIdx === -1) {
+
+      if ((symIdx === -1 && !fallbackSym) || (entryDateIdx === -1 && flipDateIdx === -1) || exitDateIdx === -1) {
         return { bySym, rowCount: 0, header: headerLine.trim() };
       }
 
-      const epIdx = low.indexOf("entry_price");
-      const xpIdx = low.indexOf("exit_price");
-      const pnlIdx = low.indexOf("pnl_pct");
-      const resIdx = low.indexOf("result");
+      const idxOf = (name) => low.indexOf(name);
+      const epIdx = idxOf("entry_price");
+      const xpIdx = idxOf("exit_price");
+      const pnlIdx = idxOf("pnl_pct");
+      const resIdx = idxOf("result");
+      const flipLowIdx = idxOf("flip_low");
+      const sizeIdx = idxOf("candle_size_pts");
+      const ctcTargetIdx = idxOf("ctc_target");
+      const ctcHitIdx = idxOf("ctc_hit");
+      const ctcDateIdx = idxOf("ctc_date");
+      const maxHighIdx = idxOf("max_high");
+      const maxPtsIdx = idxOf("max_points");
+      const maxMultIdx = idxOf("max_ctc_multiple");
+      const exitReasonIdx = idxOf("exit_reason");
+
+      const get = (vals, idx) => (idx !== -1 && idx < vals.length) ? String(vals[idx] || "").trim() : "";
 
       let rowCount = 0;
       let line;
       while ((line = nextLine()) !== null) {
         if (!line.trim()) continue;
         const vals = splitFast(line);
-        const s = normSym(vals[symIdx]);
+        const s = normSym(symIdx !== -1 ? vals[symIdx] : fallbackSym);
         if (!s) continue;
+        const flipDateVal = get(vals, flipDateIdx);
         const obj = {
           Symbol: s,
-          Entry_Date: (vals[entryDateIdx !== -1 ? entryDateIdx : flipDateIdx] || "").trim(),
-          Green_Flip_Date: flipDateIdx !== -1 ? (vals[flipDateIdx] || "").trim() : "",
-          Entry_Price: epIdx !== -1 ? (vals[epIdx] || "").trim() : "",
-          Exit_Date: (vals[exitDateIdx] || "").trim(),
-          Exit_Price: xpIdx !== -1 ? (vals[xpIdx] || "").trim() : "",
-          PnL_Pct: pnlIdx !== -1 ? (vals[pnlIdx] || "").trim() : "",
-          Result: resIdx !== -1 ? (vals[resIdx] || "").trim() : ""
+          Entry_Date: get(vals, entryDateIdx !== -1 ? entryDateIdx : flipDateIdx),
+          Flip_Date: flipDateVal,
+          Green_Flip_Date: flipDateVal,
+          Flip_Low: get(vals, flipLowIdx),
+          Entry_Price: get(vals, epIdx),
+          Exit_Date: get(vals, exitDateIdx),
+          Exit_Price: get(vals, xpIdx),
+          PnL_Pct: get(vals, pnlIdx),
+          Result: get(vals, resIdx),
+          Candle_Size_Pts: get(vals, sizeIdx),
+          CTC_Target: get(vals, ctcTargetIdx),
+          CTC_Hit: get(vals, ctcHitIdx),
+          CTC_Date: get(vals, ctcDateIdx),
+          Max_High: get(vals, maxHighIdx),
+          Max_Points: get(vals, maxPtsIdx),
+          Max_CTC_Multiple: get(vals, maxMultIdx),
+          Exit_Reason: get(vals, exitReasonIdx)
         };
         if (!bySym.has(s)) bySym.set(s, []);
         bySym.get(s).push(obj);
@@ -370,7 +425,7 @@
 
       const tbody = document.getElementById("tbody");
       if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="msg">No stocks found.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="11" class="msg">No stocks found.</td></tr>';
         return;
       }
 
@@ -378,8 +433,12 @@
         const sym = r.Symbol || "";
         const ret = parseFloat(r.Compounded_Return_Pct) || 0;
         const avg = parseFloat(r.Avg_Trade_Pct) || 0;
+        const ctcHits = hasVal(r.CTC_Hits) ? r.CTC_Hits : "—";
+        const ctcRate = hasVal(r.CTC_Hit_Rate_Pct) ? `${r.CTC_Hit_Rate_Pct}%` : "—";
+        const ctcSl = hasVal(r.CTC_SL_Exits) ? r.CTC_SL_Exits : "—";
+        const maxH = hasVal(r.Overall_Max_High) ? `₹${fmtNum(r.Overall_Max_High)}` : "—";
         return `
-          <tr data-sym="${esc(sym)}" title="${esc(sym)} ki Green Supertrend dates dekho">
+          <tr data-sym="${esc(sym)}" title="${esc(sym)} ki Green Supertrend dates aur CTC list dekho">
             <td>${esc(sym)}</td>
             <td>${esc(r.Total_Trades || 0)}</td>
             <td>${esc(r.Wins || 0)}</td>
@@ -387,6 +446,10 @@
             <td>${esc(r.Win_Rate_Pct || 0)}%</td>
             <td class="${ret >= 0 ? "pos" : "neg"}">${ret}%</td>
             <td class="${avg >= 0 ? "pos" : "neg"}">${avg}%</td>
+            <td class="${hasVal(r.CTC_Hits) && Number(r.CTC_Hits) > 0 ? "ctc" : "muted"}">${esc(ctcHits)}</td>
+            <td class="${hasVal(r.CTC_Hit_Rate_Pct) ? "ctc" : "muted"}">${esc(ctcRate)}</td>
+            <td class="muted">${esc(ctcSl)}</td>
+            <td>${esc(maxH)}</td>
           </tr>`;
       }).join("");
     }
@@ -398,7 +461,7 @@
       );
       document.getElementById("info").textContent = `Loading ${tf}...`;
       document.getElementById("tbody").innerHTML =
-        `<tr><td colspan="7" class="msg">Loading ${esc(tf)} data...</td></tr>`;
+        `<tr><td colspan="11" class="msg">Loading ${esc(tf)} data...</td></tr>`;
       try {
         const res = await fetch(`./${tf}_summary.csv?t=${Date.now()}`);
         if (!res.ok) throw new Error(`File not found: ${tf}_summary.csv`);
@@ -408,7 +471,7 @@
       } catch (err) {
         document.getElementById("info").textContent = `Error: ${err.message}`;
         document.getElementById("tbody").innerHTML =
-          `<tr><td colspan="7" class="msg">Data load nahi hua (${esc(tf)}_summary.csv)</td></tr>`;
+          `<tr><td colspan="11" class="msg">Data load nahi hua (${esc(tf)}_summary.csv)</td></tr>`;
       }
     }
 
@@ -470,7 +533,6 @@
           errs.push(`${src.label}: ${e && e.name === "AbortError" ? "timeout" : (e?.message || "fetch error")}`);
         }
       }
-      // Failed attempt is not permanently cached so the next tap can retry.
       return { found: false, bySym: new Map(), source: "", err: errs.join(" | ") };
     }
 
@@ -640,30 +702,60 @@
         const row = stRows[i];
 
         if (cur) {
+          let enteredHere = false;
           if (!cur.hbTriggered && row.h > cur.flipHigh) {
             cur.hbTriggered = true;
+            enteredHere = true;
             cur.hbDate = row.t;
             cur.hbPrice = Math.max(row.o, cur.flipHigh);
+            cur.ctcTarget = cur.hbPrice + cur.candleSize;
+            cur.maxHigh = row.h;
+            if (cur.candleSize > 0 && row.h >= cur.ctcTarget) {
+              cur.ctcHit = true;
+              cur.ctcDate = row.t;
+            }
+          } else if (cur.hbTriggered && !enteredHere && !cur.ctcSlHit) {
+            if (cur.ctcHit && row.l <= cur.hbPrice) {
+              cur.ctcSlHit = true;
+              cur.ctcSlDate = row.t;
+            } else {
+              if (cur.maxHigh === null || row.h > cur.maxHigh) cur.maxHigh = row.h;
+              if (!cur.ctcHit && cur.candleSize > 0 && row.h >= cur.ctcTarget) {
+                cur.ctcHit = true;
+                cur.ctcDate = row.t;
+              }
+            }
           }
           if (row.dir === -1) {
             cur.exitDate = row.t;
             cur.exitPrice = row.c;
             cur.status = "CLOSED";
+            cur.exitReason = cur.ctcSlHit ? "CTC_SL" : "ST_RED";
             events.push(cur);
             cur = null;
           }
         } else if (prev.dir === -1 && row.dir === 1) {
+          const cSize = Math.max(0, row.h - row.l);
           cur = {
             idx: events.length + 1,
             flipDate: row.t,
             flipHigh: row.h,
+            flipLow: row.l,
             flipClose: row.c,
             flipST: row.st,
+            candleSize: cSize,
             hbTriggered: false,
             hbDate: null,
             hbPrice: null,
+            ctcTarget: null,
+            ctcHit: false,
+            ctcDate: null,
+            ctcSlHit: false,
+            ctcSlDate: null,
+            maxHigh: null,
             exitDate: null,
             exitPrice: null,
+            exitReason: "",
             status: "OPEN"
           };
         }
@@ -674,7 +766,9 @@
         const endPrice = ev.status === "CLOSED" ? ev.exitPrice : lastClose;
         const flipPnl = ev.flipClose > 0 ? ((endPrice - ev.flipClose) / ev.flipClose) * 100 : null;
         const hbPnl = (ev.hbTriggered && ev.hbPrice > 0) ? ((endPrice - ev.hbPrice) / ev.hbPrice) * 100 : null;
-        return { ...ev, endPrice, flipPnl, hbPnl };
+        const maxPoints = (ev.hbTriggered && ev.maxHigh !== null) ? Math.max(0, ev.maxHigh - ev.hbPrice) : null;
+        const maxCtcMult = (maxPoints !== null && ev.candleSize > 0) ? (maxPoints / ev.candleSize) : null;
+        return { ...ev, endPrice, flipPnl, hbPnl, maxPoints, maxCtcMult };
       });
     }
 
@@ -686,12 +780,21 @@
         items.push(["W / L", `${row.Wins || 0} / ${row.Losses || 0}`]);
         items.push(["Summary Win %", `${row.Win_Rate_Pct || 0}%`]);
         items.push(["Summary Return", `${row.Compounded_Return_Pct || 0}%`, parseFloat(row.Compounded_Return_Pct) >= 0]);
+        if (hasVal(row.CTC_Hits)) {
+          items.push(["Summary CTC", `${row.CTC_Hits} / ${row.Total_Trades || 0} (${hasVal(row.CTC_Hit_Rate_Pct) ? row.CTC_Hit_Rate_Pct + "%" : "—"})`, "ctc"]);
+        }
+        if (hasVal(row.CTC_SL_Exits)) {
+          items.push(["CTC SL Exits", row.CTC_SL_Exits]);
+        }
+        if (hasVal(row.Overall_Max_High)) {
+          items.push(["Overall Max High", `₹${fmtNum(row.Overall_Max_High)}`]);
+        }
       }
       if (extra) {
-        extra.forEach(([k, v, pos]) => items.push([k, v, pos]));
+        extra.forEach(([k, v, cls]) => items.push([k, v, cls]));
       }
-      box.innerHTML = items.map(([k, v, pos]) => {
-        const c = pos === true ? "pos" : pos === false ? "neg" : "";
+      box.innerHTML = items.map(([k, v, cls]) => {
+        const c = cls === true ? "pos" : cls === false ? "neg" : (cls === "ctc" ? "ctc" : "");
         return `<div class="sum-box"><small>${esc(k)}</small><b class="${c}">${esc(v)}</b></div>`;
       }).join("");
     }
@@ -705,10 +808,12 @@
       const compHb = closedHb.length ? (closedHb.reduce((acc, e) => acc * (1 + e.hbPnl / 100), 1) - 1) * 100 : null;
       const openCount = events.filter(e => e.status === "OPEN").length;
       const hbCount = events.filter(e => e.hbTriggered).length;
+      const ctcCount = events.filter(e => e.ctcHit).length;
 
       renderSummaryStrip(activeRow, [
         ["Green Flips", events.length],
         ["High Breaks", hbCount],
+        ["CTC Hits (Live)", ctcCount, ctcCount > 0 ? "ctc" : undefined],
         ["Open Signal", openCount],
         ["HB Ret (closed)", compHb === null ? "—" : fmtPct(compHb), compHb === null ? undefined : compHb >= 0],
         ["Flip Ret (closed)", compFlip === null ? "—" : fmtPct(compFlip), compFlip === null ? undefined : compFlip >= 0]
@@ -716,7 +821,7 @@
 
       document.getElementById("modalMeta").innerHTML =
         `<b>Source:</b> ${esc(sourceText)} · <b>ST (${p}, ${m}) ${atrMode.toUpperCase()}</b> · ${esc(latestInfo)}<br>` +
-        `Rule: <b>Green Flip</b> = ST Red→Green | <b>High Break Entry</b> = baad ki candle ne Flip High break kiya (gap up par Open) | <b>Exit</b> = ST Red hone par Close.`;
+        `Rule: <b>Green Flip</b> = ST Red→Green | <b>Size</b> = Flip High−Low | <b>CTC</b> = Entry + Size | <b>Max High</b> = Exit/CTC SL tak ka high | <b>Exit (Red)</b> = ST Red Close.`;
 
       const list = newestFirst ? [...events].reverse() : [...events];
       const exportBtn = document.getElementById("mExport");
@@ -736,6 +841,10 @@
                 <th>#</th>
                 <th style="text-align:left;">Green Flip Date</th>
                 <th style="text-align:left;">High Break Entry</th>
+                <th>Size (Pts)</th>
+                <th>CTC Target</th>
+                <th>CTC Hit</th>
+                <th>Max High</th>
                 <th style="text-align:left;">Exit (Red)</th>
                 <th>HB PnL %</th>
                 <th>Flip PnL %</th>
@@ -746,16 +855,32 @@
                 const hbCell = ev.hbTriggered
                   ? `${esc(ev.hbDate)}<span class="sub">@ ₹${fmtNum(ev.hbPrice)}</span>`
                   : (ev.status === "OPEN" ? `<span class="muted">Waiting (&gt;₹${fmtNum(ev.flipHigh)})</span>` : `<span class="muted">No Break</span>`);
+                const ctcTargetCell = ev.hbTriggered
+                  ? `₹${fmtNum(ev.ctcTarget)}${ev.ctcDate ? `<span class="sub">${esc(ev.ctcDate)}</span>` : ""}`
+                  : "—";
+                const ctcHitCell = !ev.hbTriggered
+                  ? "—"
+                  : (ev.ctcHit ? `<span class="open-tag">YES</span>` : `<span class="no-tag">NO</span>`);
+                const maxHighCell = ev.hbTriggered && ev.maxHigh !== null
+                  ? `₹${fmtNum(ev.maxHigh)}<span class="sub">+${fmtNum(ev.maxPoints)} pts · ${fmtNum(ev.maxCtcMult)}x</span>`
+                  : "—";
+                const exitSub = ev.ctcSlHit
+                  ? `<span class="sub" style="color:#e3b341;">CTC SL: ${esc(ev.ctcSlDate)}</span>`
+                  : "";
                 const exitCell = ev.status === "CLOSED"
-                  ? `${esc(ev.exitDate)}<span class="sub">@ ₹${fmtNum(ev.exitPrice)}</span>`
-                  : `<span class="open-tag">OPEN</span><span class="sub">LTP ₹${fmtNum(ev.endPrice)}</span>`;
+                  ? `${esc(ev.exitDate)}<span class="sub">@ ₹${fmtNum(ev.exitPrice)}</span>${exitSub}`
+                  : `<span class="open-tag">OPEN</span><span class="sub">LTP ₹${fmtNum(ev.endPrice)}</span>${exitSub}`;
                 const hbCls = ev.hbPnl === null ? "muted" : (ev.hbPnl >= 0 ? "pos" : "neg");
                 const flCls = ev.flipPnl === null ? "muted" : (ev.flipPnl >= 0 ? "pos" : "neg");
                 return `
                   <tr>
                     <td>${ev.idx}</td>
-                    <td style="text-align:left;">${esc(ev.flipDate)}<span class="sub">H ₹${fmtNum(ev.flipHigh)} · C ₹${fmtNum(ev.flipClose)} · ST ₹${fmtNum(ev.flipST)}</span></td>
+                    <td style="text-align:left;">${esc(ev.flipDate)}<span class="sub">H ₹${fmtNum(ev.flipHigh)} · L ₹${fmtNum(ev.flipLow)} · C ₹${fmtNum(ev.flipClose)}</span></td>
                     <td style="text-align:left;">${hbCell}</td>
+                    <td>${fmtNum(ev.candleSize)}</td>
+                    <td>${ctcTargetCell}</td>
+                    <td>${ctcHitCell}</td>
+                    <td>${maxHighCell}</td>
                     <td style="text-align:left;">${exitCell}</td>
                     <td class="${hbCls}">${ev.hbPnl === null ? "—" : fmtPct(ev.hbPnl)}${ev.status === "OPEN" && ev.hbPnl !== null ? '<span class="sub">(open)</span>' : ""}</td>
                     <td class="${flCls}">${ev.flipPnl === null ? "—" : fmtPct(ev.flipPnl)}${ev.status === "OPEN" && ev.flipPnl !== null ? '<span class="sub">(open)</span>' : ""}</td>
@@ -771,22 +896,41 @@
       lastMode = "trades";
       const indexed = rows.map((r, i) => ({ ...r, _idx: i + 1 }));
       const list = newestFirst ? [...indexed].reverse() : indexed;
-      let wins = 0, losses = 0, comp = 1, hasPnl = false;
+      let wins = 0, losses = 0, ctcRes = 0, ctcHits = 0, ctcSlCount = 0, maxHighAll = null, comp = 1, hasPnl = false;
+      let hasNewCols = false;
       for (const r of rows) {
         const pnl = parseFloat(r.PnL_Pct);
         if (!Number.isNaN(pnl)) { comp *= (1 + pnl / 100); hasPnl = true; }
         if (r.Result === "WIN") wins++;
+        else if (r.Result === "CTC") ctcRes++;
         else if (r.Result === "LOSS") losses++;
+
+        if (hasVal(r.Flip_Date) || hasVal(r.CTC_Hit) || hasVal(r.Candle_Size_Pts)) hasNewCols = true;
+        if (String(r.CTC_Hit || "").trim().toUpperCase() === "YES") ctcHits++;
+        if (String(r.Exit_Reason || "").trim().toUpperCase() === "CTC_SL") ctcSlCount++;
+        if (hasVal(r.Max_High)) {
+          const mh = Number(r.Max_High);
+          if (!Number.isNaN(mh) && (maxHighAll === null || mh > maxHighAll)) maxHighAll = mh;
+        }
       }
       const compPct = hasPnl ? (comp - 1) * 100 : null;
       const extra = [["Loaded Trades", rows.length]];
-      if (wins + losses > 0) extra.push(["CSV W / L", `${wins} / ${losses}`]);
+      if (wins + losses + ctcRes > 0) {
+        extra.push([ctcRes > 0 ? "CSV W / C / L" : "CSV W / L", ctcRes > 0 ? `${wins} / ${ctcRes} / ${losses}` : `${wins} / ${losses}`]);
+      }
+      if (hasNewCols) {
+        extra.push(["CSV CTC Hits", `${ctcHits} / ${rows.length}`, ctcHits > 0 ? "ctc" : undefined]);
+        extra.push(["CSV CTC SL", ctcSlCount]);
+        if (maxHighAll !== null) extra.push(["CSV Max High", `₹${fmtNum(maxHighAll)}`]);
+      }
       if (compPct !== null) extra.push(["CSV Return", fmtPct(compPct), compPct >= 0]);
 
       renderSummaryStrip(activeRow, extra);
-      document.getElementById("modalMeta").innerHTML =
-        `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) trades (${esc(currentTF)}).<br>` +
-        `Note: Is CSV mein Entry–Exit dates hain; Green Flip / High Break levels ke liye ↻ Retry Live ya OHLC CSV use karo.`;
+      document.getElementById("modalMeta").innerHTML = hasNewCols
+        ? `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) trades (${esc(currentTF)}).<br>` +
+          `Rule: <b>Flip Date</b> = ST Green candle | <b>Size</b> = High−Low | <b>CTC Target</b> = Entry + Size | <b>CTC_SL</b> = CTC hit hone ke baad Entry price par SL | <b>ST_RED</b> = Weekly Red flip exit.`
+        : `<b>Source:</b> ${esc(sourceText)} · Exact saved ST (6, 1.5) trades (${esc(currentTF)}).<br>` +
+          `Note: Is CSV mein sirf Entry–Exit dates hain; Flip Date / CTC levels ke liye is timeframe ka naya backtest chalao ya ↻ Retry Live / OHLC CSV use karo.`;
       document.getElementById("mExport").style.display = rows.length ? "inline-flex" : "none";
 
       document.getElementById("modalContent").innerHTML = `
@@ -795,10 +939,16 @@
             <thead>
               <tr>
                 <th>#</th>
+                <th style="text-align:left;">Flip Date</th>
                 <th style="text-align:left;">Entry Date</th>
                 <th>Entry ₹</th>
+                <th>Size (Pts)</th>
+                <th>CTC Target</th>
+                <th>CTC Hit</th>
+                <th>Max High</th>
                 <th style="text-align:left;">Exit Date</th>
                 <th>Exit ₹</th>
+                <th>Exit Reason</th>
                 <th>PnL %</th>
                 <th>Result</th>
               </tr>
@@ -806,16 +956,44 @@
             <tbody>
               ${list.map(r => {
                 const pnl = parseFloat(r.PnL_Pct);
-                const cls = Number.isNaN(pnl) ? "muted" : (pnl >= 0 ? "pos" : "neg");
+                const cls = Number.isNaN(pnl) ? "muted" : (pnl > 0 ? "pos" : (pnl < 0 ? "neg" : (r.Result === "CTC" ? "ctc" : "muted")));
+                const flipD = cleanDate(r.Flip_Date || r.Green_Flip_Date);
+                const flipCell = flipD
+                  ? `${esc(flipD)}${hasVal(r.Flip_Low) ? `<span class="sub">Low ₹${fmtNum(r.Flip_Low)}</span>` : ""}`
+                  : "—";
+                const ctcTargetCell = hasVal(r.CTC_Target)
+                  ? `₹${fmtNum(r.CTC_Target)}${hasVal(r.CTC_Date) ? `<span class="sub">Hit: ${esc(cleanDate(r.CTC_Date))}</span>` : ""}`
+                  : "—";
+                const ctcUpper = String(r.CTC_Hit || "").trim().toUpperCase();
+                const ctcBadge = ctcUpper === "YES"
+                  ? `<span class="open-tag">YES</span>`
+                  : (ctcUpper === "NO" ? `<span class="no-tag">NO</span>` : "—");
+                const maxPtsTxt = hasVal(r.Max_Points) ? `+${fmtNum(r.Max_Points)} pts` : "";
+                const maxMultTxt = hasVal(r.Max_CTC_Multiple) ? `${fmtNum(r.Max_CTC_Multiple)}x` : "";
+                const maxSub = [maxPtsTxt, maxMultTxt].filter(Boolean).join(" · ");
+                const maxHighCell = hasVal(r.Max_High)
+                  ? `₹${fmtNum(r.Max_High)}${maxSub ? `<span class="sub">${esc(maxSub)}</span>` : ""}`
+                  : "—";
+                const reasonUpper = String(r.Exit_Reason || "").trim().toUpperCase();
+                const reasonCell = reasonUpper === "CTC_SL"
+                  ? `<span class="ctc-tag">CTC_SL</span>`
+                  : (reasonUpper ? `<span class="muted">${esc(reasonUpper)}</span>` : "—");
+                const resCls = r.Result === "WIN" ? "pos" : (r.Result === "LOSS" ? "neg" : (r.Result === "CTC" ? "ctc" : "muted"));
                 return `
                   <tr>
                     <td>${r._idx}</td>
-                    <td style="text-align:left;">${esc(cleanDate(r.Entry_Date || r.Green_Flip_Date) || "—")}</td>
-                    <td>${esc(r.Entry_Price || "—")}</td>
+                    <td style="text-align:left;">${flipCell}</td>
+                    <td style="text-align:left;">${esc(cleanDate(r.Entry_Date) || "—")}</td>
+                    <td>${hasVal(r.Entry_Price) ? esc(fmtNum(r.Entry_Price)) : "—"}</td>
+                    <td>${fmtNum(r.Candle_Size_Pts)}</td>
+                    <td>${ctcTargetCell}</td>
+                    <td>${ctcBadge}</td>
+                    <td>${maxHighCell}</td>
                     <td style="text-align:left;">${esc(cleanDate(r.Exit_Date) || "—")}</td>
-                    <td>${esc(r.Exit_Price || "—")}</td>
+                    <td>${hasVal(r.Exit_Price) ? esc(fmtNum(r.Exit_Price)) : "—"}</td>
+                    <td>${reasonCell}</td>
                     <td class="${cls}">${Number.isNaN(pnl) ? "—" : fmtPct(pnl)}</td>
-                    <td class="${r.Result === "WIN" ? "pos" : (r.Result === "LOSS" ? "neg" : "muted")}">${esc(r.Result || "—")}</td>
+                    <td class="${resCls}">${esc(r.Result || "—")}</td>
                   </tr>`;
               }).join("")}
             </tbody>
@@ -922,16 +1100,35 @@
       const p = document.getElementById("mPeriod").value;
       const m = document.getElementById("mMult").value;
       if (lastMode === "ohlc") {
-        const hdr = ["#", "Green_Flip_Date", "Flip_High", "Flip_Close", "Flip_ST", "High_Break_Date", "High_Break_Price", "Exit_Date", "Exit_Price", "Status", "HB_PnL_Pct", "Flip_PnL_Pct"];
+        const hdr = [
+          "#", "Green_Flip_Date", "Flip_High", "Flip_Low", "Candle_Size_Pts", "Flip_Close", "Flip_ST",
+          "High_Break_Date", "High_Break_Price", "CTC_Target", "CTC_Hit", "CTC_Date",
+          "Max_High", "Max_Points", "Max_CTC_Multiple", "CTC_SL_Date",
+          "Exit_Date", "Exit_Price", "Exit_Reason", "Status", "HB_PnL_Pct", "Flip_PnL_Pct"
+        ];
         csv = [hdr.join(",")].concat(lastEvents.map(ev => [
-          ev.idx, ev.flipDate, fmtNum(ev.flipHigh), fmtNum(ev.flipClose), fmtNum(ev.flipST),
-          ev.hbDate || "", ev.hbPrice ? fmtNum(ev.hbPrice) : "",
-          ev.exitDate || "", ev.exitPrice ? fmtNum(ev.exitPrice) : "",
-          ev.status, ev.hbPnl === null ? "" : ev.hbPnl.toFixed(2), ev.flipPnl === null ? "" : ev.flipPnl.toFixed(2)
-        ].join(","))).join("\n");
+          ev.idx, ev.flipDate, fmtNum(ev.flipHigh), fmtNum(ev.flipLow), fmtNum(ev.candleSize), fmtNum(ev.flipClose), fmtNum(ev.flipST),
+          ev.hbDate || "", ev.hbPrice !== null ? fmtNum(ev.hbPrice) : "",
+          ev.ctcTarget !== null ? fmtNum(ev.ctcTarget) : "",
+          ev.hbTriggered ? (ev.ctcHit ? "YES" : "NO") : "",
+          ev.ctcDate || "",
+          ev.maxHigh !== null ? fmtNum(ev.maxHigh) : "",
+          ev.maxPoints !== null ? fmtNum(ev.maxPoints) : "",
+          ev.maxCtcMult !== null ? fmtNum(ev.maxCtcMult) : "",
+          ev.ctcSlDate || "",
+          ev.exitDate || "", ev.exitPrice !== null ? fmtNum(ev.exitPrice) : "",
+          ev.exitReason || "", ev.status,
+          ev.hbPnl === null ? "" : ev.hbPnl.toFixed(2),
+          ev.flipPnl === null ? "" : ev.flipPnl.toFixed(2)
+        ].map(csvCell).join(","))).join("\n");
       } else {
-        const hdr = ["Entry_Date", "Entry_Price", "Exit_Date", "Exit_Price", "PnL_Pct", "Result"];
-        csv = [hdr.join(",")].concat(lastEvents.map(r => hdr.map(h => r[h] ?? "").join(","))).join("\n");
+        const hdr = [
+          "Symbol", "Flip_Date", "Flip_Low", "Entry_Date", "Entry_Price",
+          "Candle_Size_Pts", "CTC_Target", "CTC_Hit", "CTC_Date",
+          "Max_High", "Max_Points", "Max_CTC_Multiple",
+          "Exit_Date", "Exit_Price", "Exit_Reason", "PnL_Pct", "Result"
+        ];
+        csv = [hdr.join(",")].concat(lastEvents.map(r => hdr.map(h => csvCell(r[h] ?? "")).join(","))).join("\n");
       }
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const a = document.createElement("a");
@@ -989,12 +1186,8 @@
       }
       const cols = Object.keys(rows[0]).map(k => k.toLowerCase());
       if (cols.includes("entry_date") && cols.includes("exit_date")) {
-        uploadedTradesMap = new Map();
-        for (const r of rows) {
-          const s = normSym(r.Symbol || activeSym);
-          if (!uploadedTradesMap.has(s)) uploadedTradesMap.set(s, []);
-          uploadedTradesMap.get(s).push(r);
-        }
+        const parsed = parseTradesCSV(text, activeSym);
+        uploadedTradesMap = parsed.bySym;
         uploadedCandles = null;
         if (uploadedTradesMap.has(activeSym)) {
           renderTradesRows(uploadedTradesMap.get(activeSym), `Uploaded CSV (${file.name})`);
