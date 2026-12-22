@@ -39,6 +39,8 @@
     .btn.primary { background: #238636; border-color: #2ea043; color: #fff; }
     .btn.warn { background: #3d2f14; border-color: #9e6a03; color: #f2cc60; }
     .btn.info-btn { background: #1c2d4a; border-color: #388bfd; color: #79c0ff; }
+    .btn.live-on { background: #123322; border-color: #2ea043; color: #3fb950; }
+    .btn.live-off { background: #21262d; border-color: #30363d; color: #8b949e; }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .st-bar {
       display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-bottom: 10px;
@@ -59,7 +61,7 @@
       background: #161b22; color: #e6edf3; font-size: 14px;
     }
     input[type="text"] { flex: 1; min-width: 140px; }
-    .info { font-size: 12px; color: #8b949e; margin-bottom: 6px; }
+    .info { font-size: 12px; color: #8b949e; margin-bottom: 6px; line-height: 1.4; }
     .progress-box {
       display: none; margin-bottom: 10px; padding: 8px 10px; background: #161b22;
       border: 1px solid #30363d; border-radius: 6px; font-size: 12px;
@@ -143,7 +145,8 @@
   <div class="controls" id="tfButtons">
     <button class="tf-btn active" data-tf="1d">Daily (1d)</button>
     <button class="tf-btn" data-tf="1wk">Weekly (1wk)</button>
-    <button class="btn primary" id="btnScan" title="FUT list ke liye live Render API scan (throttled)">⚡ Scan FUT Live</button>
+    <button class="btn live-on" id="btnAutoLive" title="Page khulte hi live market data auto-refresh hoga">● Auto Live: ON</button>
+    <button class="btn primary" id="btnScan" title="Sabhi FUT stocks ka live Render API scan dubara chalao">⚡ Scan FUT Live</button>
     <button class="btn warn" id="btnStop" style="display:none;">■ Stop</button>
     <button class="btn" id="btnFutList">☰ FUT List</button>
     <a class="btn info-btn" href="https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv" target="_blank" rel="noopener noreferrer" title="NSE ki official 218 F&O stocks CSV download karo">⬇ NSE 218 CSV</a>
@@ -199,12 +202,12 @@
   </div>
 
   <div class="progress-box" id="progBox">
-    <div id="progText">Scanning...</div>
+    <div id="progText">Live syncing...</div>
     <div class="progress-bar"><div class="progress-fill" id="progFill"></div></div>
   </div>
 
   <div class="info" id="info">Loading...</div>
-  <div class="tap-hint">Koi bhi stock likh kar side wala green <b>Apply</b> dabao (ya <b>⬇ NSE 218 CSV</b> download karke <b>⭳ Load CSV</b> se saare 218 FUT stocks load karo).</div>
+  <div class="tap-hint">Repo wali <b>fo_mktlots.csv</b> apne-aap load hoti hai aur <b>● Auto Live</b> se market data update hota rehta hai. Kisi bhi stock ke liye seedha side wala green <b>Apply</b> dabao ya row par tap karo.</div>
 
   <div class="table-wrap">
     <table>
@@ -275,8 +278,8 @@
       </div>
       <div class="modal-body">
         <div class="rule-note">
-          <b>Option 1 (Fastest):</b> <b>⬇ NSE 218 CSV</b> se official <code>fo_mktlots.csv</code> download karo aur neeche <b>⭳ Load Symbols CSV</b> se choose karke <b>Save List</b> dabao (index rows automatically hat jayengi).<br>
-          <b>Option 2:</b> Symbol list seedha paste karo (har line par ek symbol). <b>./fut_symbols.csv</b> repo mein add hone par automatic load hogi.
+          <b>Permanent Repo List:</b> <b>./fo_mktlots.csv</b> GitHub mein save hai aur har phone, browser aur Incognito mein apne-aap load hoti hai — dobara upload karne ki zaroorat nahi.<br>
+          Agar kabhi custom list test karni ho to yahan paste karke <b>Save List</b> dabao (wapas repo list par aane ke liye <b>Use Repo List</b> dabao).
         </div>
         <textarea id="futTextarea" rows="12" style="width:100%;font-size:12.5px;margin-bottom:8px;" placeholder="RELIANCE&#10;TCS&#10;INFY&#10;ABCAPITAL&#10;..."></textarea>
         <div class="controls" style="margin-bottom:0;">
@@ -285,7 +288,7 @@
             ⭳ Load Symbols CSV
             <input type="file" id="futFile" accept=".csv,.txt" hidden />
           </label>
-          <button type="button" class="btn" id="futReset">Clear Saved</button>
+          <button type="button" class="btn" id="futReset">Use Repo List</button>
         </div>
         <div class="info" id="futMsg" style="margin-top:8px;"></div>
       </div>
@@ -295,10 +298,13 @@
   <script>
     const RENDER_ORIGIN = "https://ashraf-ai-trading-pro.onrender.com";
     const API_BASE = location.hostname === "ashraf-ai-trading-pro.onrender.com" ? "" : RENDER_ORIGIN;
-    const FUT_STORAGE_KEY = "ashraf_fut_symbols_v1";
+    const FUT_CUSTOM_KEY = "ashraf_fut_symbols_custom_v2";
+    const FUT_LEGACY_KEY = "ashraf_fut_symbols_v1";
+    const AUTO_LIVE_KEY = "ashraf_fut_autolive_v1";
+    const LIVE_CACHE_PREFIX = "ashraf_fut_live_v2";
     const SCAN_GAP_MS = 1150;
 
-    // Temporary starter stocks so TCS, RELIANCE, ABCAPITAL etc. work right away until fo_mktlots.csv / ./fut_symbols.csv is loaded.
+    // Fallback starter stocks only if repo CSVs are unreachable.
     const DEFAULT_STARTER_SYMBOLS = [
       "RELIANCE", "TCS", "INFY", "ABCAPITAL", "HDFCBANK", "ICICIBANK",
       "SBIN", "AXISBANK", "KOTAKBANK", "ITC", "LT",
@@ -313,7 +319,7 @@
       "NIFTYFPI150", "NIFTYIT", "INDIAVIX", "SENSEX", "BANKEX"
     ]);
     const BAD_SYMBOL_WORDS = new Set([
-      "SYMBOL", "TICKER", "STOCK", "SCRIP", "NAME", "NA", "NOTE", "TOTAL", "UNDERLYING"
+      "SYMBOL", "TICKER", "STOCK", "SCRIP", "NAME", "NA", "NOTE", "TOTAL", "UNDERLYING", "DISCLAIMER"
     ]);
 
     let currentTF = "1d";
@@ -325,14 +331,22 @@
     let savedTradesSource = "";
     let scanAbort = false;
     let scanning = false;
+    let scanRunId = 0;
+    let modalPriority = false;
     let modalReqId = 0;
     let activeSym = "";
     let newestFirst = true;
     let showInvalid = false;
     let lastModalData = null;
+    let autoLiveEnabled = (() => {
+      try { return localStorage.getItem(AUTO_LIVE_KEY) !== "0"; }
+      catch { return true; }
+    })();
     const candleCache = {};
     const liveSummaryMap = new Map();
     const TF_RANGE = { "1d": "5y", "1wk": "10y" };
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, ch => ({
@@ -354,6 +368,14 @@
       if (Number.isNaN(n)) return "—";
       return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
     }
+    function fmtTimeIST(ts) {
+      if (!ts) return "";
+      try {
+        return new Intl.DateTimeFormat("en-IN", {
+          timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true
+        }).format(new Date(ts));
+      } catch { return ""; }
+    }
     function csvCell(v) {
       const s = String(v ?? "");
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -362,8 +384,15 @@
       return {
         Symbol: normSym(sym), Total_Trades: 0, Invalid_Flips: "—", Wins: 0, CTC_SL_Exits: 0,
         Losses: 0, Win_Rate_Pct: 0, Target_1_1_Hits: "—", CTC_Hits: "—",
-        Compounded_Return_Pct: 0, Avg_Trade_Pct: 0, Overall_Max_High: ""
+        Compounded_Return_Pct: 0, Avg_Trade_Pct: 0, Overall_Max_High: "", _ts: 0
       };
+    }
+
+    function updateAutoLiveBtn() {
+      const b = document.getElementById("btnAutoLive");
+      b.classList.toggle("live-on", autoLiveEnabled);
+      b.classList.toggle("live-off", !autoLiveEnabled);
+      b.textContent = autoLiveEnabled ? "● Auto Live: ON" : "○ Auto Live: OFF";
     }
 
     function setFutBadge(count, starter) {
@@ -373,11 +402,40 @@
       badge.textContent = isStarterList ? `Starter: ${count}` : `FUT: ${count}`;
     }
 
-    function upsertSummaryRow(sym, tf, summary) {
+    function getLiveCacheKey(tf, p, m, atr, slMode) {
+      return `${LIVE_CACHE_PREFIX}|${tf}|${p}|${m}|${atr}|${slMode}`;
+    }
+
+    function readLiveCache(tf, p, m, atr, slMode) {
+      try {
+        const raw = localStorage.getItem(getLiveCacheKey(tf, p, m, atr, slMode));
+        if (!raw) return { updatedAt: 0, rows: {} };
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed.rows === "object") ? parsed : { updatedAt: 0, rows: {} };
+      } catch {
+        return { updatedAt: 0, rows: {} };
+      }
+    }
+
+    function writeLiveCacheRow(tf, p, m, atr, slMode, row) {
+      try {
+        const key = getLiveCacheKey(tf, p, m, atr, slMode);
+        const cur = readLiveCache(tf, p, m, atr, slMode);
+        const clean = normSym(row.Symbol);
+        cur.rows[clean] = row;
+        cur.updatedAt = row._ts || Date.now();
+        localStorage.setItem(key, JSON.stringify(cur));
+      } catch {}
+    }
+
+    function upsertSummaryRow(sym, tf, p, m, atr, slMode, summary) {
       const clean = normSym(sym);
-      const row = { ...summary, Symbol: clean };
-      liveSummaryMap.set(`${clean}|${tf}`, row);
-      if (tf !== currentTF) return;
+      const ts = Date.now();
+      const row = { ...summary, Symbol: clean, _ts: ts };
+      liveSummaryMap.set(`${clean}|${tf}|${p}|${m}|${atr}|${slMode}`, row);
+      writeLiveCacheRow(tf, p, m, atr, slMode, row);
+      const top = getTopParams();
+      if (tf !== currentTF || p !== top.p || m !== top.m || atr !== top.atr || slMode !== top.slMode) return;
       const idx = allRows.findIndex(r => normSym(r.Symbol) === clean);
       if (idx >= 0) allRows[idx] = row;
       else allRows = [row, ...allRows];
@@ -417,13 +475,20 @@
           const ns = nextCols.findIndex(p => /^symbol$/i.test(p));
           if (ns !== -1) { hdrIdx = dIdx + 1; sIdx = ns; }
         }
+        if (sIdx === -1 && lines.length > 0) {
+          const topCols = splitCsvFields(lines[0]);
+          const ts = topCols.findIndex(p => /^symbol$/i.test(p));
+          if (ts !== -1) sIdx = ts;
+        }
         if (sIdx === -1) sIdx = 1;
         for (let j = hdrIdx + 1; j < lines.length; j++) {
           const line = lines[j].trim();
           if (!line) continue;
           const cols = splitCsvFields(line);
           if (cols.length <= sIdx) continue;
+          if (/^(note|disclaimer|copyright)/i.test(cols[0])) break;
           if (/^derivatives\s+on\s+/i.test(cols[0])) continue;
+          if (cols.length > sIdx + 1 && !cols.slice(sIdx + 1).some(c => /\d/.test(c))) continue;
           const sym = normSym(cols[sIdx]);
           if (!sym || INDEX_SYMBOLS.has(sym) || BAD_SYMBOL_WORDS.has(sym)) continue;
           if (/^[A-Z0-9._&-]{1,25}$/.test(sym) && !seen.has(sym)) {
@@ -481,25 +546,53 @@
       finally { clearTimeout(id); }
     }
 
-    async function loadFutSymbols() {
+    async function tryLoadRepoSymbolFile(path) {
       try {
-        const r = await fetchWithTimeout(`./fut_symbols.csv?t=${Date.now()}`, 8000);
-        if (r.ok) {
-          const txt = await r.text();
-          if (!/^\s*<!doctype|^\s*<html/i.test(txt)) {
-            const list = parseSymbolList(txt);
-            if (list.length) {
-              futSymbols = list;
-              futSource = `./fut_symbols.csv (${list.length})`;
-              setFutBadge(list.length, false);
-              return;
-            }
+        const r = await fetchWithTimeout(`${path}?t=${Date.now()}`, 8000);
+        if (!r.ok) return null;
+        const txt = await r.text();
+        if (/^\s*<!doctype|^\s*<html/i.test(txt)) return null;
+        const list = parseSymbolList(txt);
+        return list.length ? list : null;
+      } catch { return null; }
+    }
+
+    async function loadFutSymbols() {
+      // 1) Explicit custom override saved via new FUT List dialog (never blocked by old v1 1-stock cache)
+      try {
+        const custom = localStorage.getItem(FUT_CUSTOM_KEY);
+        if (custom) {
+          const list = parseSymbolList(custom);
+          if (list.length) {
+            futSymbols = list;
+            futSource = `Custom browser list (${list.length})`;
+            setFutBadge(list.length, false);
+            return;
           }
         }
       } catch {}
 
+      // 2) Permanent repo ./fut_symbols.csv if ever added
+      const customRepo = await tryLoadRepoSymbolFile("./fut_symbols.csv");
+      if (customRepo) {
+        futSymbols = customRepo;
+        futSource = `./fut_symbols.csv (${customRepo.length} FUT)`;
+        setFutBadge(customRepo.length, false);
+        return;
+      }
+
+      // 3) Permanent repo ./fo_mktlots.csv (official NSE F&O list committed to GitHub!)
+      const nseRepo = await tryLoadRepoSymbolFile("./fo_mktlots.csv");
+      if (nseRepo) {
+        futSymbols = nseRepo;
+        futSource = `Repo ./fo_mktlots.csv (${nseRepo.length} FUT)`;
+        setFutBadge(nseRepo.length, false);
+        return;
+      }
+
+      // 4) Legacy browser list fallback only if repo CSVs are absent
       try {
-        const saved = localStorage.getItem(FUT_STORAGE_KEY);
+        const saved = localStorage.getItem(FUT_LEGACY_KEY);
         if (saved) {
           const list = parseSymbolList(saved);
           if (list.length) {
@@ -512,7 +605,7 @@
       } catch {}
 
       futSymbols = [...DEFAULT_STARTER_SYMBOLS];
-      futSource = `Starter ${futSymbols.length} stocks · Apply se koi bhi symbol check karo ya ⬇ NSE 218 CSV load karo`;
+      futSource = `Starter ${futSymbols.length} stocks`;
       setFutBadge(futSymbols.length, true);
     }
 
@@ -563,18 +656,27 @@
         ["Render API", async () => {
           const r = await fetchWithTimeout(`${API_BASE}/api/backtest-candles?${qs}`, 22000);
           const data = await r.json().catch(() => null);
-          if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+          if (!r.ok) {
+            const err = new Error((data && data.error) || `HTTP ${r.status}`);
+            err.status = r.status;
+            throw err;
+          }
           if (!data || !Array.isArray(data.candles) || !data.candles.length) throw new Error("Empty candles");
           return { _norm: true, candles: data.candles, source: data.provider || "Yahoo Finance (via Render)" };
         }],
         ["AllOrigins", async () => {
           const r = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`, 10000);
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok) {
+            const err = new Error(`HTTP ${r.status}`);
+            err.status = r.status;
+            throw err;
+          }
           return JSON.parse(await r.text());
         }]
       ];
 
       const errs = [];
+      let lastStatus = 0;
       for (const [lbl, fn] of attempts) {
         try {
           const res = await fn();
@@ -583,10 +685,13 @@
           candleCache[key] = entry;
           return entry;
         } catch (e) {
+          if (e && e.status) lastStatus = e.status;
           errs.push(`${lbl}: ${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
         }
       }
-      throw new Error(errs.join(" | "));
+      const finalErr = new Error(errs.join(" | "));
+      if (lastStatus) finalErr.status = lastStatus;
+      throw finalErr;
     }
 
     function calcSupertrendRows(candles, period, mult, atrMode) {
@@ -819,31 +924,38 @@
       };
     }
 
+    function isRowScanned(r) {
+      return (Number(r.Total_Trades) || 0) > 0 || (hasVal(r.Invalid_Flips) && r.Invalid_Flips !== "—") || (r._ts || 0) > 0;
+    }
+
     function renderTable() {
       const qRaw = document.getElementById("search").value;
       const q = qRaw.replace(/\s+/g, "").toUpperCase();
       document.getElementById("btnClearSearch").style.display = qRaw.trim() ? "inline-flex" : "none";
       const sortKey = document.getElementById("sortBy").value;
-      const isScanned = r => (Number(r.Total_Trades) || 0) > 0 || (hasVal(r.Invalid_Flips) && r.Invalid_Flips !== "—");
       const filtered = allRows
         .filter(r => !q || normSym(r.Symbol).includes(q))
         .sort((a, b) => {
-          const as = isScanned(a) ? 1 : 0;
-          const bs = isScanned(b) ? 1 : 0;
+          const as = isRowScanned(a) ? 1 : 0;
+          const bs = isRowScanned(b) ? 1 : 0;
           if (as !== bs) return bs - as;
           return (parseFloat(b[sortKey]) || 0) - (parseFloat(a[sortKey]) || 0);
         });
 
+      const scannedCount = allRows.filter(isRowScanned).length;
+      const latestTs = allRows.reduce((m, r) => Math.max(m, Number(r._ts) || 0), 0);
+      const tsStr = latestTs ? ` · Live: ${fmtTimeIST(latestTs)}` : "";
+
       document.getElementById("btnExportAll").style.display = allRows.length ? "inline-flex" : "none";
       document.getElementById("info").textContent =
-        `TF: ${currentTF} | Rows: ${filtered.length}/${allRows.length} | ${futSource}`;
+        `TF: ${currentTF} | Live: ${scannedCount}/${allRows.length} | Showing: ${filtered.length} | ${futSource}${tsStr}`;
 
       const tbody = document.getElementById("tbody");
       if (!filtered.length) {
         if (q) {
           tbody.innerHTML = `<tr><td colspan="12" class="msg"><b>${esc(q)}</b> abhi list mein nahi hai — side wala green <b>Apply</b> button dabao, seedha live result khul jayega.</td></tr>`;
         } else {
-          tbody.innerHTML = '<tr><td colspan="12" class="msg">Upar stock likh kar green <b>Apply</b> dabao ya <b>⬇ NSE 218 CSV</b> download karke <b>⭳ Load CSV</b> se load karo.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="12" class="msg">Stocks load ho rahe hain...</td></tr>';
         }
         return;
       }
@@ -851,8 +963,9 @@
       tbody.innerHTML = filtered.slice(0, 300).map(r => {
         const ret = parseFloat(r.Compounded_Return_Pct) || 0;
         const avg = parseFloat(r.Avg_Trade_Pct) || 0;
+        const tip = r._ts ? ` title="Updated ${esc(fmtTimeIST(r._ts))} IST"` : "";
         return `
-          <tr data-sym="${esc(r.Symbol)}">
+          <tr data-sym="${esc(r.Symbol)}"${tip}>
             <td>${esc(r.Symbol)}</td>
             <td>${esc(r.Total_Trades || 0)}</td>
             <td class="muted">${esc(r.Invalid_Flips ?? "—")}</td>
@@ -870,6 +983,7 @@
     }
 
     async function loadSavedCsvs(tf) {
+      const { p, m, atr, slMode } = getTopParams();
       allRows = [];
       savedTradesBySym = new Map();
       savedTradesSource = "";
@@ -892,7 +1006,18 @@
         allRows = futSymbols.map(s => makeBlankRow(s));
       }
 
-      const suffix = `|${tf}`;
+      // Overlay cached live market rows from localStorage for instant display on revisit
+      const cached = readLiveCache(tf, p, m, atr, slMode);
+      if (cached && cached.rows) {
+        for (const [sym, row] of Object.entries(cached.rows)) {
+          const clean = normSym(sym);
+          const idx = allRows.findIndex(r => normSym(r.Symbol) === clean);
+          if (idx >= 0) allRows[idx] = { ...row, Symbol: clean };
+          else if (!futSymbols.length || isStarterList) allRows.push({ ...row, Symbol: clean });
+        }
+      }
+
+      const suffix = `|${tf}|${p}|${m}|${atr}|${slMode}`;
       for (const [key, row] of liveSummaryMap.entries()) {
         if (!key.endsWith(suffix)) continue;
         const clean = normSym(row.Symbol);
@@ -943,12 +1068,10 @@
       openModal(sym);
     }
 
-    async function scanFutLive() {
-      if (scanning) return;
-      if (!futSymbols.length) {
-        openFutModal("Pehle FUT stock list paste ya upload karo.");
-        return;
-      }
+    async function scanFutLive(isAuto = false) {
+      if (!futSymbols.length) return;
+      const myRunId = ++scanRunId;
+      const tf = currentTF;
       const { p, m, atr, slMode } = getTopParams();
       scanning = true;
       scanAbort = false;
@@ -959,37 +1082,59 @@
       const progFill = document.getElementById("progFill");
       progBox.style.display = "block";
 
+      // Scan unscanned / oldest-cached symbols first so results appear fastest
+      const tsMap = new Map();
+      for (const r of allRows) tsMap.set(normSym(r.Symbol), Number(r._ts) || 0);
+      const queue = [...futSymbols].sort((a, b) => (tsMap.get(normSym(a)) || 0) - (tsMap.get(normSym(b)) || 0));
+
       let done = 0;
       let fails = 0;
-      for (let i = 0; i < futSymbols.length; i++) {
-        if (scanAbort) break;
-        const sym = futSymbols[i];
-        progText.textContent = `Scanning ${currentTF} (${i + 1}/${futSymbols.length}): ${sym} · Fail: ${fails}`;
-        progFill.style.width = `${Math.round(((i + 1) / futSymbols.length) * 100)}%`;
+      for (let i = 0; i < queue.length; i++) {
+        while (modalPriority && myRunId === scanRunId && !scanAbort) {
+          await sleep(400);
+        }
+        if (scanAbort || myRunId !== scanRunId) break;
+        const sym = queue[i];
+        progText.textContent = `${isAuto ? "Auto Live" : "Live Scan"} ${tf} (${i + 1}/${queue.length}): ${sym} · OK: ${done} · Fail: ${fails}`;
+        progFill.style.width = `${Math.round(((i + 1) / queue.length) * 100)}%`;
 
         const t0 = Date.now();
         try {
-          const { candles } = await fetchCandles(sym, currentTF, false);
-          const stRows = calcSupertrendRows(candles, p, m, atr);
+          let fetched;
+          try {
+            fetched = await fetchCandles(sym, tf, false);
+          } catch (firstErr) {
+            if (firstErr && firstErr.status === 429 && !scanAbort && myRunId === scanRunId) {
+              progText.textContent = `Rate limit pause (5s) before retrying ${sym}...`;
+              await sleep(5000);
+              fetched = await fetchCandles(sym, tf, false);
+            } else {
+              throw firstErr;
+            }
+          }
+          if (scanAbort || myRunId !== scanRunId) break;
+          const stRows = calcSupertrendRows(fetched.candles, p, m, atr);
           const bt = runFuturesBacktest(sym, stRows, slMode);
-          upsertSummaryRow(sym, currentTF, bt.summary);
+          upsertSummaryRow(sym, tf, p, m, atr, slMode, bt.summary);
           done++;
         } catch {
           fails++;
         }
 
-        if (!scanAbort && i < futSymbols.length - 1) {
+        if (!scanAbort && myRunId === scanRunId && i < queue.length - 1) {
           const wait = Math.max(0, SCAN_GAP_MS - (Date.now() - t0));
-          if (wait > 0) await new Promise(r => setTimeout(r, wait));
+          if (wait > 0) await sleep(wait);
         }
       }
 
+      if (myRunId !== scanRunId) return;
       scanning = false;
       document.getElementById("btnScan").disabled = false;
       document.getElementById("btnStop").style.display = "none";
+      const nowStr = fmtTimeIST(Date.now());
       progText.textContent = scanAbort
-        ? `Stopped at ${done}/${futSymbols.length} (${fails} failed).`
-        : `Done: ${done}/${futSymbols.length} stocks scanned (${fails} failed) · ST (${p}, ${m}) ${atr.toUpperCase()} · ${currentTF}.`;
+        ? `Paused at ${done}/${queue.length} (Fail: ${fails}) · ${nowStr}`
+        : `Live Sync Done: ${done}/${queue.length} stocks (Fail: ${fails}) · ST (${p}, ${m}) ${atr.toUpperCase()} · ${tf} · ${nowStr}`;
     }
 
     function renderModal(data) {
@@ -1111,31 +1256,33 @@
     async function loadModalData(forceLive = false) {
       if (!activeSym) return;
       const reqId = ++modalReqId;
+      const tf = currentTF;
       const p = Math.max(1, Math.round(Number(document.getElementById("mPeriod").value) || 6));
       const m = Math.max(0.1, Number(document.getElementById("mMult").value) || 1);
       const atrMode = document.getElementById("mAtr").value || "sma";
       const slMode = document.getElementById("mSlMode").value || "st_red";
-      document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="fut-badge">${esc(currentTF)} · ST (${p}, ${m})</span>`;
-      document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) load kar raha hoon...`;
-      document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(activeSym)} ${esc(currentTF)}...</div>`;
+      document.getElementById("modalTitle").innerHTML = `${esc(activeSym)} <span class="fut-badge">${esc(tf)} · ST (${p}, ${m})</span>`;
+      document.getElementById("modalMeta").textContent = `${activeSym} (${tf}) live load kar raha hoon...`;
+      document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(activeSym)} ${esc(tf)}...</div>`;
 
+      modalPriority = true;
       try {
-        const fetched = await fetchCandles(activeSym, currentTF, forceLive);
+        const fetched = await fetchCandles(activeSym, tf, forceLive);
         if (reqId !== modalReqId) return;
         const stRows = calcSupertrendRows(fetched.candles, p, m, atrMode);
         const bt = runFuturesBacktest(activeSym, stRows, slMode);
-        upsertSummaryRow(activeSym, currentTF, bt.summary);
+        upsertSummaryRow(activeSym, tf, p, m, atrMode, slMode, bt.summary);
         const first = fetched.candles[0].t, last = fetched.candles[fetched.candles.length - 1].t;
         const lastDir = stRows[stRows.length - 1]?.dir === 1 ? "BULLISH" : "BEARISH";
         renderModal({
           ...bt,
-          source: `${fetched.source} (${currentTF})`,
+          source: `${fetched.source} (${tf})`,
           p, m, atrMode, slMode,
           info: `${fetched.candles.length} candles (${first} → ${last}) · Abhi: ${lastDir}`
         });
       } catch (err) {
         if (reqId !== modalReqId) return;
-        await loadSavedTradesFile(currentTF);
+        await loadSavedTradesFile(tf);
         if (reqId !== modalReqId) return;
         if (savedTradesBySym.has(activeSym)) {
           const rows = savedTradesBySym.get(activeSym).map((r, i) => ({
@@ -1161,7 +1308,7 @@
           }));
           renderModal({
             trades: rows, invalidFlips: [],
-            source: `Saved ./${currentTF}_trades.csv (live fail fallback)`,
+            source: `Saved ./${tf}_trades.csv (live fail fallback)`,
             p: 6, m: 1, atrMode: "sma", slMode: "st_red",
             info: `Saved trades loaded (${rows.length})`
           });
@@ -1170,6 +1317,8 @@
         document.getElementById("modalMeta").textContent = "Data load nahi ho paya.";
         document.getElementById("modalContent").innerHTML =
           `<div class="err-box"><b>Live fetch fail:</b> ${esc(err.message)}<br>Symbol check karo (jaise <b>ABCAPITAL</b>, <b>TCS</b>, <b>RELIANCE</b>) ya <b>↻ Retry Live</b> dabao.</div>`;
+      } finally {
+        if (reqId === modalReqId) modalPriority = false;
       }
     }
 
@@ -1187,6 +1336,7 @@
 
     function closeModal() {
       modalReqId++;
+      modalPriority = false;
       document.getElementById("modalBg").classList.remove("open");
     }
 
@@ -1234,16 +1384,46 @@
     }
 
     async function switchTF(tf) {
-      if (scanning) { scanAbort = true; }
+      scanAbort = true;
+      scanRunId++;
+      scanning = false;
+      document.getElementById("btnScan").disabled = false;
+      document.getElementById("btnStop").style.display = "none";
       currentTF = tf;
       document.querySelectorAll(".tf-btn").forEach(b => b.classList.toggle("active", b.dataset.tf === tf));
       await loadSavedCsvs(tf);
+      if (autoLiveEnabled && futSymbols.length) scanFutLive(true);
+    }
+
+    async function onTopParamsChange() {
+      scanAbort = true;
+      scanRunId++;
+      scanning = false;
+      document.getElementById("btnScan").disabled = false;
+      document.getElementById("btnStop").style.display = "none";
+      getTopParams();
+      await loadSavedCsvs(currentTF);
+      if (autoLiveEnabled && futSymbols.length) scanFutLive(true);
     }
 
     document.getElementById("tfButtons").addEventListener("click", e => {
       if (e.target.matches(".tf-btn")) switchTF(e.target.dataset.tf);
     });
-    document.getElementById("btnScan").addEventListener("click", scanFutLive);
+    document.getElementById("btnAutoLive").addEventListener("click", () => {
+      autoLiveEnabled = !autoLiveEnabled;
+      try { localStorage.setItem(AUTO_LIVE_KEY, autoLiveEnabled ? "1" : "0"); } catch {}
+      updateAutoLiveBtn();
+      if (autoLiveEnabled) {
+        if (!scanning && futSymbols.length) scanFutLive(true);
+      } else {
+        scanAbort = true;
+        scanRunId++;
+        scanning = false;
+        document.getElementById("btnScan").disabled = false;
+        document.getElementById("btnStop").style.display = "none";
+      }
+    });
+    document.getElementById("btnScan").addEventListener("click", () => scanFutLive(false));
     document.getElementById("btnStop").addEventListener("click", () => { scanAbort = true; });
     document.getElementById("btnFutList").addEventListener("click", () => openFutModal());
     document.getElementById("btnExportAll").addEventListener("click", exportSummaryCSV);
@@ -1257,8 +1437,10 @@
       renderTable();
     });
     document.getElementById("sortBy").addEventListener("change", renderTable);
-    document.getElementById("stPeriod").addEventListener("change", getTopParams);
-    document.getElementById("stMult").addEventListener("change", getTopParams);
+    document.getElementById("stPeriod").addEventListener("change", onTopParamsChange);
+    document.getElementById("stMult").addEventListener("change", onTopParamsChange);
+    document.getElementById("stAtr").addEventListener("change", onTopParamsChange);
+    document.getElementById("stSlMode").addEventListener("change", onTopParamsChange);
 
     document.getElementById("tbody").addEventListener("click", e => {
       const tr = e.target.closest("tr[data-sym]");
@@ -1281,23 +1463,27 @@
 
     document.getElementById("futClose").addEventListener("click", () => document.getElementById("futBg").classList.remove("open"));
     document.getElementById("futBg").addEventListener("click", e => { if (e.target.id === "futBg") document.getElementById("futBg").classList.remove("open"); });
-    document.getElementById("futSave").addEventListener("click", () => {
+    document.getElementById("futSave").addEventListener("click", async () => {
       const list = parseSymbolList(document.getElementById("futTextarea").value);
       if (!list.length) { document.getElementById("futMsg").textContent = "Valid symbol nahi mile."; return; }
-      try { localStorage.setItem(FUT_STORAGE_KEY, list.join("\n")); } catch {}
+      try { localStorage.setItem(FUT_CUSTOM_KEY, list.join("\n")); } catch {}
       futSymbols = list;
-      futSource = `Saved browser list (${list.length})`;
+      futSource = `Custom browser list (${list.length})`;
       setFutBadge(list.length, false);
-      document.getElementById("futMsg").textContent = `Saved ${list.length} FUT symbols.`;
-      loadSavedCsvs(currentTF);
+      document.getElementById("futMsg").textContent = `Saved ${list.length} custom symbols.`;
+      await loadSavedCsvs(currentTF);
+      if (autoLiveEnabled) scanFutLive(true);
     });
-    document.getElementById("futReset").addEventListener("click", () => {
-      try { localStorage.removeItem(FUT_STORAGE_KEY); } catch {}
-      loadFutSymbols().then(() => {
-        document.getElementById("futTextarea").value = isStarterList ? "" : futSymbols.join("\n");
-        document.getElementById("futMsg").textContent = `Cleared. Active: ${futSource}`;
-        loadSavedCsvs(currentTF);
-      });
+    document.getElementById("futReset").addEventListener("click", async () => {
+      try {
+        localStorage.removeItem(FUT_CUSTOM_KEY);
+        localStorage.removeItem(FUT_LEGACY_KEY);
+      } catch {}
+      await loadFutSymbols();
+      document.getElementById("futTextarea").value = isStarterList ? "" : futSymbols.join("\n");
+      document.getElementById("futMsg").textContent = `Switched to ${futSource}`;
+      await loadSavedCsvs(currentTF);
+      if (autoLiveEnabled && futSymbols.length) scanFutLive(true);
     });
     document.getElementById("futFile").addEventListener("change", async e => {
       const f = e.target.files?.[0];
@@ -1323,11 +1509,12 @@
       } else {
         const list = parseSymbolList(txt);
         if (list.length) {
-          try { localStorage.setItem(FUT_STORAGE_KEY, list.join("\n")); } catch {}
+          try { localStorage.setItem(FUT_CUSTOM_KEY, list.join("\n")); } catch {}
           futSymbols = list;
           futSource = `Loaded ${f.name} (${list.length} FUT)`;
           setFutBadge(list.length, false);
-          loadSavedCsvs(currentTF);
+          await loadSavedCsvs(currentTF);
+          if (autoLiveEnabled) scanFutLive(true);
         } else {
           document.getElementById("info").textContent = `${f.name} se valid symbols nahi mile.`;
         }
@@ -1335,9 +1522,11 @@
     });
 
     (async () => {
+      updateAutoLiveBtn();
       getTopParams();
       await loadFutSymbols();
       await loadSavedCsvs("1d");
+      if (autoLiveEnabled && futSymbols.length) scanFutLive(true);
     })();
   </script>
 </body>
