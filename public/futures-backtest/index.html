@@ -16,7 +16,16 @@
       font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
       background: #1c2d4a; color: #58a6ff; border: 1px solid #388bfd;
     }
+    .fut-badge.starter {
+      background: #3d2f14; color: #f2cc60; border-color: #9e6a03;
+    }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
+    .search-row { display: flex; flex-wrap: nowrap; gap: 6px; margin-bottom: 8px; align-items: center; }
+    .search-row input[type="text"] { flex: 1; min-width: 0; }
+    .apply-side {
+      flex: none; padding: 9px 16px !important; font-size: 13.5px !important;
+      font-weight: 700; white-space: nowrap;
+    }
     .tf-btn {
       padding: 7px 14px; border: 1px solid #30363d; border-radius: 6px;
       background: #161b22; color: #c9d1d9; cursor: pointer; font-weight: 600; font-size: 13px;
@@ -168,9 +177,13 @@
     Entry candle ke baad SL/CTC SL check hota hai (ST Red flip ya C1 Low SL).
   </div>
 
-  <div class="controls">
-    <input type="text" id="search" placeholder="Search FUT symbol (e.g. RELIANCE, TCS, SBIN)" />
-    <select id="sortBy">
+  <div class="search-row">
+    <input type="text" id="search" placeholder="Stock likho (e.g. ABCAPITAL, TCS, RELIANCE)" enterkeyhint="go" autocomplete="off" />
+    <button type="button" class="btn primary apply-side" id="btnSearchApply">Apply</button>
+  </div>
+
+  <div class="controls" style="margin-bottom:8px;">
+    <select id="sortBy" style="flex:1;min-width:160px;">
       <option value="Compounded_Return_Pct">Sort: Return %</option>
       <option value="Target_1_1_Hits">Sort: 1:1 Target Hits</option>
       <option value="Win_Rate_Pct">Sort: Win Rate %</option>
@@ -180,6 +193,7 @@
       <option value="Avg_Trade_Pct">Sort: Avg Trade %</option>
       <option value="Overall_Max_High">Sort: Max High ₹</option>
     </select>
+    <button type="button" class="btn" id="btnClearSearch" style="display:none;">✕ Clear</button>
   </div>
 
   <div class="progress-box" id="progBox">
@@ -188,7 +202,7 @@
   </div>
 
   <div class="info" id="info">Loading...</div>
-  <div class="tap-hint">Kisi bhi FUT stock par tap karke saare valid 2nd-candle entries, 0.5x CTC, 1:1 Target aur invalid flips dekho.</div>
+  <div class="tap-hint">Koi bhi stock likh kar side wala green <b>Apply</b> dabao (ya neeche row par tap karo) — seedha live ST (6, 1) result khulega.</div>
 
   <div class="table-wrap">
     <table>
@@ -259,9 +273,9 @@
       </div>
       <div class="modal-body">
         <div class="rule-note">
-          Shikar ki exact FUT stock list yahan paste karo (har line par ek symbol, ya comma-separated). Yeh list browser mein save rahegi aur <b>./fut_symbols.csv</b> add hone ke baad automatic load hogi.
+          Exact FUT stock list yahan paste karo (har line par ek symbol, ya comma-separated). Yeh list browser mein save rahegi aur <b>./fut_symbols.csv</b> add hone ke baad automatic load hogi.
         </div>
-        <textarea id="futTextarea" rows="12" style="width:100%;font-size:12.5px;margin-bottom:8px;" placeholder="RELIANCE&#10;TCS&#10;INFY&#10;HDFCBANK&#10;..."></textarea>
+        <textarea id="futTextarea" rows="12" style="width:100%;font-size:12.5px;margin-bottom:8px;" placeholder="RELIANCE&#10;TCS&#10;INFY&#10;ABCAPITAL&#10;..."></textarea>
         <div class="controls" style="margin-bottom:0;">
           <button type="button" class="btn primary" id="futSave">Save List</button>
           <label class="btn" style="cursor:pointer;">
@@ -279,11 +293,22 @@
     const RENDER_ORIGIN = "https://ashraf-ai-trading-pro.onrender.com";
     const API_BASE = location.hostname === "ashraf-ai-trading-pro.onrender.com" ? "" : RENDER_ORIGIN;
     const FUT_STORAGE_KEY = "ashraf_fut_symbols_v1";
-    const SCAN_GAP_MS = 1150; // Keeps requests under Render's 60 req/min limit.
+    const SCAN_GAP_MS = 1150;
+
+    // Temporary starter stocks so TCS, RELIANCE, ABCAPITAL etc. work right away until ./fut_symbols.csv is added.
+    const DEFAULT_STARTER_SYMBOLS = [
+      "RELIANCE", "TCS", "INFY", "ABCAPITAL", "HDFCBANK", "ICICIBANK",
+      "SBIN", "AXISBANK", "KOTAKBANK", "ITC", "LT",
+      "BHARTIARTL", "HINDUNILVR", "BAJFINANCE", "MARUTI", "SUNPHARMA",
+      "TITAN", "NTPC", "ONGC", "COALINDIA", "TATASTEEL",
+      "HCLTECH", "WIPRO", "TECHM", "ASIANPAINT", "POWERGRID",
+      "ADANIENT", "ADANIPORTS", "ULTRACEMCO", "BAJAJFINSV", "INDUSINDBK"
+    ];
 
     let currentTF = "1d";
     let futSymbols = [];
     let futSource = "";
+    let isStarterList = false;
     let allRows = [];
     let savedTradesBySym = new Map();
     let savedTradesSource = "";
@@ -293,8 +318,9 @@
     let activeSym = "";
     let newestFirst = true;
     let showInvalid = false;
-    let lastModalData = null; // { trades, invalidFlips, source, p, m, atrMode, slMode, info }
-    const candleCache = {}; // "SYM|TF" -> { candles, source }
+    let lastModalData = null;
+    const candleCache = {};
+    const liveSummaryMap = new Map();
     const TF_RANGE = { "1d": "5y", "1wk": "10y" };
 
     function esc(s) {
@@ -321,6 +347,31 @@
       const s = String(v ?? "");
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     }
+    function makeBlankRow(sym) {
+      return {
+        Symbol: normSym(sym), Total_Trades: 0, Invalid_Flips: "—", Wins: 0, CTC_SL_Exits: 0,
+        Losses: 0, Win_Rate_Pct: 0, Target_1_1_Hits: "—", CTC_Hits: "—",
+        Compounded_Return_Pct: 0, Avg_Trade_Pct: 0, Overall_Max_High: ""
+      };
+    }
+
+    function setFutBadge(count, starter) {
+      const badge = document.getElementById("futBadge");
+      isStarterList = Boolean(starter);
+      badge.classList.toggle("starter", isStarterList);
+      badge.textContent = isStarterList ? `Starter: ${count}` : `FUT: ${count}`;
+    }
+
+    function upsertSummaryRow(sym, tf, summary) {
+      const clean = normSym(sym);
+      const row = { ...summary, Symbol: clean };
+      liveSummaryMap.set(`${clean}|${tf}`, row);
+      if (tf !== currentTF) return;
+      const idx = allRows.findIndex(r => normSym(r.Symbol) === clean);
+      if (idx >= 0) allRows[idx] = row;
+      else allRows = [row, ...allRows];
+      renderTable();
+    }
 
     function parseSymbolList(raw) {
       const out = [];
@@ -330,7 +381,6 @@
         const line = lines[idx].trim();
         if (!line) continue;
         const parts = line.split(/[,;\t]+/).map(x => x.trim().replace(/^"|"$/g, ""));
-        // If first row looks like CSV header, pick Symbol column or skip
         if (idx === 0 && parts.some(p => /^(symbol|ticker|stock|scrip|tradingsymbol)$/i.test(p))) {
           const sIdx = parts.findIndex(p => /^(symbol|ticker|stock|scrip|tradingsymbol)$/i.test(p));
           for (let j = 1; j < lines.length; j++) {
@@ -387,7 +437,6 @@
     }
 
     async function loadFutSymbols() {
-      // 1) Try saved repo file ./fut_symbols.csv
       try {
         const r = await fetchWithTimeout(`./fut_symbols.csv?t=${Date.now()}`, 8000);
         if (r.ok) {
@@ -397,14 +446,13 @@
             if (list.length) {
               futSymbols = list;
               futSource = `./fut_symbols.csv (${list.length})`;
-              document.getElementById("futBadge").textContent = `FUT: ${list.length}`;
+              setFutBadge(list.length, false);
               return;
             }
           }
         }
       } catch {}
 
-      // 2) Fallback: localStorage saved list
       try {
         const saved = localStorage.getItem(FUT_STORAGE_KEY);
         if (saved) {
@@ -412,15 +460,15 @@
           if (list.length) {
             futSymbols = list;
             futSource = `Saved browser list (${list.length})`;
-            document.getElementById("futBadge").textContent = `FUT: ${list.length}`;
+            setFutBadge(list.length, false);
             return;
           }
         }
       } catch {}
 
-      futSymbols = [];
-      futSource = "FUT list abhi load nahi hui";
-      document.getElementById("futBadge").textContent = "FUT: 0";
+      futSymbols = [...DEFAULT_STARTER_SYMBOLS];
+      futSource = `Starter ${futSymbols.length} stocks · Apply se koi bhi symbol check karo`;
+      setFutBadge(futSymbols.length, true);
     }
 
     function getTopParams() {
@@ -567,13 +615,6 @@
       return out;
     }
 
-    /**
-     * Exact Shikar Futures Rule:
-     * - C1: ST Red -> Green flip candle
-     * - Valid Entry: ONLY C2 (immediately next candle) breaks C1 High (3rd/Nth break INVALID)
-     * - CTC Target: Entry + 0.5 * (C1 High - C1 Low) -> once hit, SL moves to Entry (CTC)
-     * - Main Target: Entry + 1.0 * (C1 High - C1 Low) (1:1)
-     */
     function runFuturesBacktest(sym, stRows, slMode) {
       const trades = [];
       const invalidFlips = [];
@@ -632,7 +673,6 @@
           continue;
         }
 
-        // Fresh Red -> Green flip (Candle 1)
         if (prev.dir === -1 && row.dir === 1) {
           const cSize = Math.max(0, row.h - row.l);
           if (i + 1 >= stRows.length) {
@@ -669,7 +709,7 @@
               result: "OPEN",
               status: "OPEN"
             };
-            i++; // Consume Candle 2 so loop continues at Candle 3.
+            i++;
 
             if (c2.h >= target11) {
               t.ctcHit = true;
@@ -735,11 +775,19 @@
     }
 
     function renderTable() {
-      const q = document.getElementById("search").value.trim().toUpperCase();
+      const qRaw = document.getElementById("search").value;
+      const q = qRaw.replace(/\s+/g, "").toUpperCase();
+      document.getElementById("btnClearSearch").style.display = qRaw.trim() ? "inline-flex" : "none";
       const sortKey = document.getElementById("sortBy").value;
+      const isScanned = r => (Number(r.Total_Trades) || 0) > 0 || (hasVal(r.Invalid_Flips) && r.Invalid_Flips !== "—");
       const filtered = allRows
-        .filter(r => !q || (r.Symbol || "").toUpperCase().includes(q))
-        .sort((a, b) => (parseFloat(b[sortKey]) || 0) - (parseFloat(a[sortKey]) || 0));
+        .filter(r => !q || normSym(r.Symbol).includes(q))
+        .sort((a, b) => {
+          const as = isScanned(a) ? 1 : 0;
+          const bs = isScanned(b) ? 1 : 0;
+          if (as !== bs) return bs - as;
+          return (parseFloat(b[sortKey]) || 0) - (parseFloat(a[sortKey]) || 0);
+        });
 
       document.getElementById("btnExportAll").style.display = allRows.length ? "inline-flex" : "none";
       document.getElementById("info").textContent =
@@ -747,10 +795,10 @@
 
       const tbody = document.getElementById("tbody");
       if (!filtered.length) {
-        if (!futSymbols.length) {
-          tbody.innerHTML = '<tr><td colspan="12" class="msg">Abhi FUT stock list load nahi hui hai. <b>☰ FUT List</b> dabao aur Shikar ki 218 FUT stocks paste karo, ya <b>⭳ Load CSV</b> se file upload karo.</td></tr>';
+        if (q) {
+          tbody.innerHTML = `<tr><td colspan="12" class="msg"><b>${esc(q)}</b> abhi list mein nahi hai — side wala green <b>Apply</b> button dabao, seedha live result khul jayega.</td></tr>`;
         } else {
-          tbody.innerHTML = '<tr><td colspan="12" class="msg">Saved summary CSV abhi nahi mili. <b>⚡ Scan FUT Live</b> dabao ya kisi symbol row/CSV se dekho.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="12" class="msg">Upar stock likh kar green <b>Apply</b> dabao ya <b>⚡ Scan FUT Live</b> chalao.</td></tr>';
         }
         return;
       }
@@ -786,7 +834,7 @@
           const txt = await r.text();
           if (!/^\s*<!doctype|^\s*<html/i.test(txt)) {
             let rows = parseCSV(txt);
-            if (futSymbols.length) {
+            if (futSymbols.length && !isStarterList) {
               const allowed = new Set(futSymbols);
               rows = rows.filter(x => allowed.has(normSym(x.Symbol)));
             }
@@ -796,12 +844,16 @@
       } catch {}
 
       if (!allRows.length && futSymbols.length) {
-        // Pre-populate clickable rows so user can tap any FUT stock immediately even before full scan.
-        allRows = futSymbols.map(s => ({
-          Symbol: s, Total_Trades: 0, Invalid_Flips: "—", Wins: 0, CTC_SL_Exits: 0,
-          Losses: 0, Win_Rate_Pct: 0, Target_1_1_Hits: "—", CTC_Hits: "—",
-          Compounded_Return_Pct: 0, Avg_Trade_Pct: 0, Overall_Max_High: ""
-        }));
+        allRows = futSymbols.map(s => makeBlankRow(s));
+      }
+
+      const suffix = `|${tf}`;
+      for (const [key, row] of liveSummaryMap.entries()) {
+        if (!key.endsWith(suffix)) continue;
+        const clean = normSym(row.Symbol);
+        const idx = allRows.findIndex(r => normSym(r.Symbol) === clean);
+        if (idx >= 0) allRows[idx] = row;
+        else allRows = [row, ...allRows];
       }
       renderTable();
     }
@@ -825,6 +877,27 @@
       } catch {}
     }
 
+    function applySearchSymbol() {
+      const sym = normSym(document.getElementById("search").value.replace(/\s+/g, ""));
+      if (!sym) {
+        renderTable();
+        return;
+      }
+      if (!/^[A-Z0-9._&-]{1,25}$/.test(sym)) {
+        document.getElementById("info").textContent = "Sahi symbol likho (jaise ABCAPITAL, TCS ya RELIANCE).";
+        return;
+      }
+      if (!futSymbols.includes(sym)) {
+        futSymbols = [sym, ...futSymbols];
+      }
+      if (!allRows.some(r => normSym(r.Symbol) === sym)) {
+        allRows = [makeBlankRow(sym), ...allRows];
+      }
+      document.getElementById("search").value = sym;
+      renderTable();
+      openModal(sym);
+    }
+
     async function scanFutLive() {
       if (scanning) return;
       if (!futSymbols.length) {
@@ -841,7 +914,7 @@
       const progFill = document.getElementById("progFill");
       progBox.style.display = "block";
 
-      const results = [];
+      let done = 0;
       let fails = 0;
       for (let i = 0; i < futSymbols.length; i++) {
         if (scanAbort) break;
@@ -854,12 +927,11 @@
           const { candles } = await fetchCandles(sym, currentTF, false);
           const stRows = calcSupertrendRows(candles, p, m, atr);
           const bt = runFuturesBacktest(sym, stRows, slMode);
-          results.push(bt.summary);
+          upsertSummaryRow(sym, currentTF, bt.summary);
+          done++;
         } catch {
           fails++;
         }
-        allRows = [...results];
-        renderTable();
 
         if (!scanAbort && i < futSymbols.length - 1) {
           const wait = Math.max(0, SCAN_GAP_MS - (Date.now() - t0));
@@ -871,8 +943,8 @@
       document.getElementById("btnScan").disabled = false;
       document.getElementById("btnStop").style.display = "none";
       progText.textContent = scanAbort
-        ? `Stopped at ${results.length}/${futSymbols.length} (${fails} failed).`
-        : `Done: ${results.length}/${futSymbols.length} FUT stocks scanned (${fails} failed) · ST (${p}, ${m}) ${atr.toUpperCase()} · ${currentTF}.`;
+        ? `Stopped at ${done}/${futSymbols.length} (${fails} failed).`
+        : `Done: ${done}/${futSymbols.length} stocks scanned (${fails} failed) · ST (${p}, ${m}) ${atr.toUpperCase()} · ${currentTF}.`;
     }
 
     function renderModal(data) {
@@ -1002,12 +1074,12 @@
       document.getElementById("modalMeta").textContent = `${activeSym} (${currentTF}) load kar raha hoon...`;
       document.getElementById("modalContent").innerHTML = `<div class="msg">Loading ${esc(activeSym)} ${esc(currentTF)}...</div>`;
 
-      // Prefer exact live calculation using Shikar's rules via Render API
       try {
         const fetched = await fetchCandles(activeSym, currentTF, forceLive);
         if (reqId !== modalReqId) return;
         const stRows = calcSupertrendRows(fetched.candles, p, m, atrMode);
         const bt = runFuturesBacktest(activeSym, stRows, slMode);
+        upsertSummaryRow(activeSym, currentTF, bt.summary);
         const first = fetched.candles[0].t, last = fetched.candles[fetched.candles.length - 1].t;
         const lastDir = stRows[stRows.length - 1]?.dir === 1 ? "BULLISH" : "BEARISH";
         renderModal({
@@ -1052,7 +1124,7 @@
         }
         document.getElementById("modalMeta").textContent = "Data load nahi ho paya.";
         document.getElementById("modalContent").innerHTML =
-          `<div class="err-box"><b>Live fetch fail:</b> ${esc(err.message)}<br>Upar <b>↻ Retry Live</b> dabao ya backtest CSV load karo.</div>`;
+          `<div class="err-box"><b>Live fetch fail:</b> ${esc(err.message)}<br>Symbol check karo (jaise <b>ABCAPITAL</b>, <b>TCS</b>, <b>RELIANCE</b>) ya <b>↻ Retry Live</b> dabao.</div>`;
       }
     }
 
@@ -1074,7 +1146,7 @@
     }
 
     function openFutModal(msg = "") {
-      document.getElementById("futTextarea").value = futSymbols.join("\n");
+      document.getElementById("futTextarea").value = isStarterList ? "" : futSymbols.join("\n");
       document.getElementById("futMsg").textContent = msg || `Current: ${futSource}`;
       document.getElementById("futBg").classList.add("open");
     }
@@ -1123,7 +1195,6 @@
       await loadSavedCsvs(tf);
     }
 
-    // Events
     document.getElementById("tfButtons").addEventListener("click", e => {
       if (e.target.matches(".tf-btn")) switchTF(e.target.dataset.tf);
     });
@@ -1132,6 +1203,14 @@
     document.getElementById("btnFutList").addEventListener("click", () => openFutModal());
     document.getElementById("btnExportAll").addEventListener("click", exportSummaryCSV);
     document.getElementById("search").addEventListener("input", renderTable);
+    document.getElementById("search").addEventListener("keydown", e => {
+      if (e.key === "Enter") { e.preventDefault(); applySearchSymbol(); }
+    });
+    document.getElementById("btnSearchApply").addEventListener("click", applySearchSymbol);
+    document.getElementById("btnClearSearch").addEventListener("click", () => {
+      document.getElementById("search").value = "";
+      renderTable();
+    });
     document.getElementById("sortBy").addEventListener("change", renderTable);
     document.getElementById("stPeriod").addEventListener("change", getTopParams);
     document.getElementById("stMult").addEventListener("change", getTopParams);
@@ -1163,14 +1242,14 @@
       try { localStorage.setItem(FUT_STORAGE_KEY, list.join("\n")); } catch {}
       futSymbols = list;
       futSource = `Saved browser list (${list.length})`;
-      document.getElementById("futBadge").textContent = `FUT: ${list.length}`;
+      setFutBadge(list.length, false);
       document.getElementById("futMsg").textContent = `Saved ${list.length} FUT symbols.`;
       loadSavedCsvs(currentTF);
     });
     document.getElementById("futReset").addEventListener("click", () => {
       try { localStorage.removeItem(FUT_STORAGE_KEY); } catch {}
       loadFutSymbols().then(() => {
-        document.getElementById("futTextarea").value = futSymbols.join("\n");
+        document.getElementById("futTextarea").value = isStarterList ? "" : futSymbols.join("\n");
         document.getElementById("futMsg").textContent = `Cleared. Active: ${futSource}`;
         loadSavedCsvs(currentTF);
       });
@@ -1192,7 +1271,9 @@
       const rows = parseCSV(txt);
       if (rows.length && Object.keys(rows[0]).some(k => /compounded_return_pct|target_1_1_hits|total_trades/i.test(k))) {
         allRows = rows;
+        isStarterList = false;
         futSource = `Uploaded summary (${f.name})`;
+        setFutBadge(rows.length, false);
         renderTable();
       } else {
         const list = parseSymbolList(txt);
@@ -1200,7 +1281,7 @@
           try { localStorage.setItem(FUT_STORAGE_KEY, list.join("\n")); } catch {}
           futSymbols = list;
           futSource = `Uploaded FUT list (${f.name}: ${list.length})`;
-          document.getElementById("futBadge").textContent = `FUT: ${list.length}`;
+          setFutBadge(list.length, false);
           loadSavedCsvs(currentTF);
         }
       }
