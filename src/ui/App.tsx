@@ -8,8 +8,9 @@ import { uid } from './brain';
 
 const page = (name: 'ChatHistory'|'Saved'|'Angel'|'MarketData'|'Settings') => lazy(() => import('./pages').then(m => ({ default: m[name] as React.ComponentType<any> })));
 const ChatHistory = page('ChatHistory'), Saved = page('Saved'), Angel = page('Angel'), MarketData = page('MarketData'), SettingsPage = page('Settings');
-const NAV: [Page|'new'|'backtest', string, string][] = [['new', '＋', 'New Chat'], ['backtest', '📈', 'Supertrend Backtest'], ['history', '💬', 'Chat History'], ['saved', '★', 'Saved Analyses'], ['angel', '🔗', 'Data Source'], ['data', '📊', 'Market Data'], ['settings', '⚙', 'Settings']];
+const NAV: [Page|'new'|'backtest'|'futures', string, string][] = [['new', '＋', 'New Chat'], ['backtest', '📈', 'Supertrend Backtest'], ['futures', '⚡', 'Supertrend Futures Backtest'], ['history', '💬', 'Chat History'], ['saved', '★', 'Saved Analyses'], ['angel', '🔗', 'Data Source'], ['data', '📊', 'Market Data'], ['settings', '⚙', 'Settings']];
 const BACKTEST_URL = 'https://ymyahoomail-cyber.github.io/ashraf-ai-trading-pro/backtest/';
+const FUTURES_BACKTEST_URL = 'https://ymyahoomail-cyber.github.io/ashraf-ai-trading-pro/futures-backtest/';
 
 const newChat = (s: AppSettings, from?: Query): ChatT => ({ id: uid(), title: 'New chat', updatedAt: Date.now(), hasRun: false, messages: [], context: from ?? { ...defaultQuery(), settings: { horizon: s.horizon, sidewaysPct: s.sidewaysPct, overlap: s.overlap } } });
 
@@ -40,7 +41,7 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { error: Er
 
 export default function App() {
   const hash = /#angel=([\w-]+)/.exec(location.hash)?.[1] ?? '';
-  const [view, setView] = useState<Page|'backtest'>(hash ? 'angel' : 'chat');
+  const [view, setView] = useState<Page|'backtest'|'futures'>(hash ? 'angel' : 'chat');
   const [menu, setMenu] = useState(false);
   const [settings, setSettingsState] = useState<AppSettings>(defaultSettings);
   const [metas, setMetas] = useState<DatasetMeta[]>([]);
@@ -112,7 +113,7 @@ export default function App() {
     setChats(list => list.some(x => x.id === c.id) ? list.map(x => x.id === c.id ? c : x) : [c, ...list]);
   }, [flush]);
 
-  const go = useCallback((p: Page|'backtest') => { setView(p); setMenu(false); }, []);
+  const go = useCallback((p: Page|'backtest'|'futures') => { setView(p); setMenu(false); }, []);
   const startChat = (from?: Query) => { flush(); setChat(newChat(settings, from)); go('chat'); };
   const open = (id: string) => { flush(); const c = chats.find(x => x.id === id); if (c) setChat(c); go('chat'); };
   const reopen = (h: HistoryItem) => { flush(); const c = { ...newChat(settings, h.query), title: `${h.symbol} · ${h.description}`, hasRun: true, messages: [{ id: uid(), role: 'ai' as const, kind: 'result' as const, query: h.query }] }; changeChat(c); go('chat'); };
@@ -165,6 +166,17 @@ export default function App() {
                   </div>
                 </div>
                 <iframe src={BACKTEST_URL} title="Supertrend Backtest Viewer" style={{ width: '100%', flex: 1, minHeight: '78vh', border: 'none', background: '#0b0e14' }} />
+              </main>
+            ) : view === 'futures' ? (
+              <main className="page" key="futures" style={{ padding: 0, display: 'flex', flexDirection: 'column', flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', gap: 8 }}>
+                  <strong>Supertrend Futures Backtest (218 FUT · ST 6, 1)</strong>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <a href={FUTURES_BACKTEST_URL} target="_blank" rel="noopener noreferrer" style={{ padding: '6px 10px', borderRadius: 8, background: '#26272b', color: '#fff', textDecoration: 'none', fontSize: 13 }}>Full Screen ↗</a>
+                    <button onClick={() => go('chat')}>← Chat</button>
+                  </div>
+                </div>
+                <iframe src={FUTURES_BACKTEST_URL} title="Supertrend Futures Backtest Viewer" style={{ width: '100%', flex: 1, minHeight: '78vh', border: 'none', background: '#0b0e14' }} />
               </main>
             ) : <main className="page" key={view}><Suspense fallback={<div className="skeleton tall" />}>
               {view === 'history' && <ChatHistory chats={[...chats].sort((a, b) => b.updatedAt - a.updatedAt)} current={chat.id} open={open} rename={rename} remove={remove} />}
