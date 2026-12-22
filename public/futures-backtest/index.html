@@ -38,6 +38,7 @@
     }
     .btn.primary { background: #238636; border-color: #2ea043; color: #fff; }
     .btn.warn { background: #3d2f14; border-color: #9e6a03; color: #f2cc60; }
+    .btn.info-btn { background: #1c2d4a; border-color: #388bfd; color: #79c0ff; }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .st-bar {
       display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-bottom: 10px;
@@ -145,6 +146,7 @@
     <button class="btn primary" id="btnScan" title="FUT list ke liye live Render API scan (throttled)">⚡ Scan FUT Live</button>
     <button class="btn warn" id="btnStop" style="display:none;">■ Stop</button>
     <button class="btn" id="btnFutList">☰ FUT List</button>
+    <a class="btn info-btn" href="https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv" target="_blank" rel="noopener noreferrer" title="NSE ki official 218 F&O stocks CSV download karo">⬇ NSE 218 CSV</a>
     <label class="btn" style="cursor:pointer;">
       ⭳ Load CSV
       <input type="file" id="topUpload" accept=".csv,.txt" hidden />
@@ -202,7 +204,7 @@
   </div>
 
   <div class="info" id="info">Loading...</div>
-  <div class="tap-hint">Koi bhi stock likh kar side wala green <b>Apply</b> dabao (ya neeche row par tap karo) — seedha live ST (6, 1) result khulega.</div>
+  <div class="tap-hint">Koi bhi stock likh kar side wala green <b>Apply</b> dabao (ya <b>⬇ NSE 218 CSV</b> download karke <b>⭳ Load CSV</b> se saare 218 FUT stocks load karo).</div>
 
   <div class="table-wrap">
     <table>
@@ -273,7 +275,8 @@
       </div>
       <div class="modal-body">
         <div class="rule-note">
-          Exact FUT stock list yahan paste karo (har line par ek symbol, ya comma-separated). Yeh list browser mein save rahegi aur <b>./fut_symbols.csv</b> add hone ke baad automatic load hogi.
+          <b>Option 1 (Fastest):</b> <b>⬇ NSE 218 CSV</b> se official <code>fo_mktlots.csv</code> download karo aur neeche <b>⭳ Load Symbols CSV</b> se choose karke <b>Save List</b> dabao (index rows automatically hat jayengi).<br>
+          <b>Option 2:</b> Symbol list seedha paste karo (har line par ek symbol). <b>./fut_symbols.csv</b> repo mein add hone par automatic load hogi.
         </div>
         <textarea id="futTextarea" rows="12" style="width:100%;font-size:12.5px;margin-bottom:8px;" placeholder="RELIANCE&#10;TCS&#10;INFY&#10;ABCAPITAL&#10;..."></textarea>
         <div class="controls" style="margin-bottom:0;">
@@ -295,7 +298,7 @@
     const FUT_STORAGE_KEY = "ashraf_fut_symbols_v1";
     const SCAN_GAP_MS = 1150;
 
-    // Temporary starter stocks so TCS, RELIANCE, ABCAPITAL etc. work right away until ./fut_symbols.csv is added.
+    // Temporary starter stocks so TCS, RELIANCE, ABCAPITAL etc. work right away until fo_mktlots.csv / ./fut_symbols.csv is loaded.
     const DEFAULT_STARTER_SYMBOLS = [
       "RELIANCE", "TCS", "INFY", "ABCAPITAL", "HDFCBANK", "ICICIBANK",
       "SBIN", "AXISBANK", "KOTAKBANK", "ITC", "LT",
@@ -304,6 +307,14 @@
       "HCLTECH", "WIPRO", "TECHM", "ASIANPAINT", "POWERGRID",
       "ADANIENT", "ADANIPORTS", "ULTRACEMCO", "BAJAJFINSV", "INDUSINDBK"
     ];
+
+    const INDEX_SYMBOLS = new Set([
+      "NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50",
+      "NIFTYFPI150", "NIFTYIT", "INDIAVIX", "SENSEX", "BANKEX"
+    ]);
+    const BAD_SYMBOL_WORDS = new Set([
+      "SYMBOL", "TICKER", "STOCK", "SCRIP", "NAME", "NA", "NOTE", "TOTAL", "UNDERLYING"
+    ]);
 
     let currentTF = "1d";
     let futSymbols = [];
@@ -373,28 +384,76 @@
       renderTable();
     }
 
+    function splitCsvFields(line) {
+      const raw = String(line || "");
+      const delim = raw.includes(",") ? "," : (raw.includes("\t") ? "\t" : (raw.includes(";") ? ";" : ","));
+      if (!raw.includes('"')) return raw.split(delim).map(v => v.trim());
+      const out = []; let cur = "", inQ = false;
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === '"') {
+          if (inQ && raw[i + 1] === '"') { cur += '"'; i++; }
+          else inQ = !inQ;
+        } else if (ch === delim && !inQ) { out.push(cur.trim()); cur = ""; }
+        else cur += ch;
+      }
+      out.push(cur.trim());
+      return out;
+    }
+
     function parseSymbolList(raw) {
       const out = [];
       const seen = new Set();
       const lines = String(raw || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+
+      // 1) Official NSE fo_mktlots.csv parser: jump straight to "Derivatives on Individual Securities"
+      const dIdx = lines.findIndex(l => /derivatives\s+on\s+individual\s+securities/i.test(l));
+      if (dIdx !== -1) {
+        let hdrIdx = dIdx;
+        let hdrCols = splitCsvFields(lines[dIdx]);
+        let sIdx = hdrCols.findIndex(p => /^symbol$/i.test(p));
+        if (sIdx === -1 && dIdx + 1 < lines.length) {
+          const nextCols = splitCsvFields(lines[dIdx + 1]);
+          const ns = nextCols.findIndex(p => /^symbol$/i.test(p));
+          if (ns !== -1) { hdrIdx = dIdx + 1; sIdx = ns; }
+        }
+        if (sIdx === -1) sIdx = 1;
+        for (let j = hdrIdx + 1; j < lines.length; j++) {
+          const line = lines[j].trim();
+          if (!line) continue;
+          const cols = splitCsvFields(line);
+          if (cols.length <= sIdx) continue;
+          if (/^derivatives\s+on\s+/i.test(cols[0])) continue;
+          const sym = normSym(cols[sIdx]);
+          if (!sym || INDEX_SYMBOLS.has(sym) || BAD_SYMBOL_WORDS.has(sym)) continue;
+          if (/^[A-Z0-9._&-]{1,25}$/.test(sym) && !seen.has(sym)) {
+            seen.add(sym); out.push(sym);
+          }
+        }
+        if (out.length) return out;
+      }
+
+      // 2) Standard CSV with Symbol / Ticker / Stock / Scrip header
       for (let idx = 0; idx < lines.length; idx++) {
         const line = lines[idx].trim();
         if (!line) continue;
-        const parts = line.split(/[,;\t]+/).map(x => x.trim().replace(/^"|"$/g, ""));
+        const parts = splitCsvFields(line).map(x => x.replace(/^"|"$/g, "").trim());
         if (idx === 0 && parts.some(p => /^(symbol|ticker|stock|scrip|tradingsymbol)$/i.test(p))) {
           const sIdx = parts.findIndex(p => /^(symbol|ticker|stock|scrip|tradingsymbol)$/i.test(p));
           for (let j = 1; j < lines.length; j++) {
-            const cols = lines[j].trim().split(/[,;\t]+/);
+            const cols = splitCsvFields(lines[j]);
             const sym = normSym(cols[sIdx] || cols[0] || "");
-            if (sym && /^[A-Z0-9._&-]{1,25}$/.test(sym) && !seen.has(sym)) {
+            if (!sym || INDEX_SYMBOLS.has(sym) || BAD_SYMBOL_WORDS.has(sym)) continue;
+            if (/^[A-Z0-9._&-]{1,25}$/.test(sym) && !seen.has(sym)) {
               seen.add(sym); out.push(sym);
             }
           }
           return out;
         }
+        // 3) Plain newline / comma / tab symbol list
         for (const p of parts) {
           const sym = normSym(p);
-          if (!sym || /^(SYMBOL|TICKER|STOCK|SCRIP|NAME|NA)$/.test(sym)) continue;
+          if (!sym || INDEX_SYMBOLS.has(sym) || BAD_SYMBOL_WORDS.has(sym)) continue;
           if (/^[A-Z0-9._&-]{1,25}$/.test(sym) && !seen.has(sym)) {
             seen.add(sym); out.push(sym);
           }
@@ -406,23 +465,9 @@
     function parseCSV(text) {
       const lines = text.trim().split(/\r?\n/);
       if (lines.length < 2) return [];
-      const splitLine = (line) => {
-        if (!line.includes('"')) return line.split(",").map(v => v.trim());
-        const out = []; let cur = "", inQ = false;
-        for (let i = 0; i < line.length; i++) {
-          const ch = line[i];
-          if (ch === '"') {
-            if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
-            else inQ = !inQ;
-          } else if (ch === "," && !inQ) { out.push(cur.trim()); cur = ""; }
-          else cur += ch;
-        }
-        out.push(cur.trim());
-        return out;
-      };
-      const headers = splitLine(lines[0]).map(h => h.replace(/^\uFEFF/, "").trim());
+      const headers = splitCsvFields(lines[0]).map(h => h.replace(/^\uFEFF/, "").trim());
       return lines.slice(1).filter(Boolean).map(line => {
-        const vals = splitLine(line);
+        const vals = splitCsvFields(line);
         const obj = {};
         headers.forEach((h, i) => obj[h] = (vals[i] || "").trim());
         return obj;
@@ -467,7 +512,7 @@
       } catch {}
 
       futSymbols = [...DEFAULT_STARTER_SYMBOLS];
-      futSource = `Starter ${futSymbols.length} stocks · Apply se koi bhi symbol check karo`;
+      futSource = `Starter ${futSymbols.length} stocks · Apply se koi bhi symbol check karo ya ⬇ NSE 218 CSV load karo`;
       setFutBadge(futSymbols.length, true);
     }
 
@@ -798,7 +843,7 @@
         if (q) {
           tbody.innerHTML = `<tr><td colspan="12" class="msg"><b>${esc(q)}</b> abhi list mein nahi hai — side wala green <b>Apply</b> button dabao, seedha live result khul jayega.</td></tr>`;
         } else {
-          tbody.innerHTML = '<tr><td colspan="12" class="msg">Upar stock likh kar green <b>Apply</b> dabao ya <b>⚡ Scan FUT Live</b> chalao.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="12" class="msg">Upar stock likh kar green <b>Apply</b> dabao ya <b>⬇ NSE 218 CSV</b> download karke <b>⭳ Load CSV</b> se load karo.</td></tr>';
         }
         return;
       }
@@ -1280,9 +1325,11 @@
         if (list.length) {
           try { localStorage.setItem(FUT_STORAGE_KEY, list.join("\n")); } catch {}
           futSymbols = list;
-          futSource = `Uploaded FUT list (${f.name}: ${list.length})`;
+          futSource = `Loaded ${f.name} (${list.length} FUT)`;
           setFutBadge(list.length, false);
           loadSavedCsvs(currentTF);
+        } else {
+          document.getElementById("info").textContent = `${f.name} se valid symbols nahi mile.`;
         }
       }
     });
