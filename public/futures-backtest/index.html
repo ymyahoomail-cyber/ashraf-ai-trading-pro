@@ -26,11 +26,12 @@
       flex: none; padding: 9px 16px !important; font-size: 13.5px !important;
       font-weight: 700; white-space: nowrap;
     }
-    .tf-btn {
+    .tf-btn, .mode-btn {
       padding: 7px 14px; border: 1px solid #30363d; border-radius: 6px;
       background: #161b22; color: #c9d1d9; cursor: pointer; font-weight: 600; font-size: 13px;
     }
     .tf-btn.active { background: #238636; border-color: #2ea043; color: #fff; }
+    .mode-btn.active { background: #1f6feb; border-color: #388bfd; color: #fff; }
     .btn {
       padding: 7px 11px; border: 1px solid #30363d; border-radius: 6px;
       background: #21262d; color: #e6edf3; cursor: pointer; font-size: 12px; font-weight: 600;
@@ -143,12 +144,14 @@
   </h1>
 
   <div class="controls" id="tfButtons">
+    <button class="mode-btn" data-mode="fut">FUT (218)</button>
+    <button class="mode-btn active" data-mode="spot">SPOT / ALL</button>
     <button class="tf-btn active" data-tf="1d">Daily (1d)</button>
     <button class="tf-btn" data-tf="1wk">Weekly (1wk)</button>
     <button class="btn live-on" id="btnAutoLive" title="Page khulte hi live market data auto-refresh hoga">● Auto Live: ON</button>
-    <button class="btn primary" id="btnScan" title="Sabhi FUT stocks ka live Render API scan dubara chalao">⚡ Scan FUT Live</button>
+    <button class="btn primary" id="btnScan" title="Sabhi stocks ka live Render API scan dubara chalao">⚡ Scan Live</button>
     <button class="btn warn" id="btnStop" style="display:none;">■ Stop</button>
-    <button class="btn" id="btnFutList">☰ FUT List</button>
+    <button class="btn" id="btnFutList">☰ Stock List</button>
     <a class="btn info-btn" href="https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv" target="_blank" rel="noopener noreferrer" title="NSE ki official 218 F&O stocks CSV download karo">⬇ NSE 218 CSV</a>
     <label class="btn" style="cursor:pointer;">
       ⭳ Load CSV
@@ -207,7 +210,7 @@
   </div>
 
   <div class="info" id="info">Loading...</div>
-  <div class="tap-hint">Repo wali <b>fo_mktlots.csv</b> apne-aap load hoti hai aur <b>● Auto Live</b> se market data update hota rehta hai. Kisi bhi stock ke liye seedha side wala green <b>Apply</b> dabao ya row par tap karo.</div>
+  <div class="tap-hint">Repo wali <b>fo_mktlots.csv</b> + <b>missing_stocks_only.csv</b> apne-aap load hoti hain aur <b>● Auto Live</b> se market data update hota rehta hai. Kisi bhi stock ke liye seedha side wala green <b>Apply</b> dabao ya row par tap karo.</div>
 
   <div class="table-wrap">
     <table>
@@ -237,7 +240,7 @@
   <div class="modal-bg" id="modalBg" role="dialog" aria-modal="true">
     <div class="modal">
       <div class="modal-head">
-        <h2 id="modalTitle">FUT Stock</h2>
+        <h2 id="modalTitle">Stock</h2>
         <button type="button" class="close-btn" id="modalClose">✕</button>
       </div>
       <div class="modal-body">
@@ -269,16 +272,16 @@
     </div>
   </div>
 
-  <!-- FUT Symbols Manager Popup -->
+  <!-- Symbols Manager Popup -->
   <div class="modal-bg" id="futBg" role="dialog" aria-modal="true">
     <div class="modal narrow">
       <div class="modal-head">
-        <h2>FUT Stock List (218 Stocks)</h2>
+        <h2>Stock List Manager</h2>
         <button type="button" class="close-btn" id="futClose">✕</button>
       </div>
       <div class="modal-body">
         <div class="rule-note">
-          <b>Permanent Repo List:</b> <b>./fo_mktlots.csv</b> GitHub mein save hai aur har phone, browser aur Incognito mein apne-aap load hoti hai — dobara upload karne ki zaroorat nahi.<br>
+          <b>Permanent Repo List:</b> <b>./fo_mktlots.csv</b> (FUT) aur <b>./missing_stocks_only.csv</b> (SPOT/ALL) GitHub mein save hain aur har phone, browser aur Incognito mein apne-aap load hoti hain.<br>
           Agar kabhi custom list test karni ho to yahan paste karke <b>Save List</b> dabao (wapas repo list par aane ke liye <b>Use Repo List</b> dabao).
         </div>
         <textarea id="futTextarea" rows="12" style="width:100%;font-size:12.5px;margin-bottom:8px;" placeholder="RELIANCE&#10;TCS&#10;INFY&#10;ABCAPITAL&#10;..."></textarea>
@@ -304,7 +307,6 @@
     const LIVE_CACHE_PREFIX = "ashraf_fut_live_v2";
     const SCAN_GAP_MS = 1150;
 
-    // Fallback starter stocks only if repo CSVs are unreachable.
     const DEFAULT_STARTER_SYMBOLS = [
       "RELIANCE", "TCS", "INFY", "ABCAPITAL", "HDFCBANK", "ICICIBANK",
       "SBIN", "AXISBANK", "KOTAKBANK", "ITC", "LT",
@@ -322,6 +324,7 @@
       "SYMBOL", "TICKER", "STOCK", "SCRIP", "NAME", "NA", "NOTE", "TOTAL", "UNDERLYING", "DISCLAIMER"
     ]);
 
+    let currentMode = "spot"; // "fut" | "spot"
     let currentTF = "1d";
     let futSymbols = [];
     let futSource = "";
@@ -399,7 +402,8 @@
       const badge = document.getElementById("futBadge");
       isStarterList = Boolean(starter);
       badge.classList.toggle("starter", isStarterList);
-      badge.textContent = isStarterList ? `Starter: ${count}` : `FUT: ${count}`;
+      const label = currentMode === "spot" ? "SPOT" : "FUT";
+      badge.textContent = isStarterList ? `Starter: ${count}` : `${label}: ${count}`;
     }
 
     function getLiveCacheKey(tf, p, m, atr, slMode) {
@@ -464,7 +468,6 @@
       const seen = new Set();
       const lines = String(raw || "").replace(/^\uFEFF/, "").split(/\r?\n/);
 
-      // 1) Official NSE fo_mktlots.csv parser: jump straight to "Derivatives on Individual Securities"
       const dIdx = lines.findIndex(l => /derivatives\s+on\s+individual\s+securities/i.test(l));
       if (dIdx !== -1) {
         let hdrIdx = dIdx;
@@ -498,7 +501,6 @@
         if (out.length) return out;
       }
 
-      // 2) Standard CSV with Symbol / Ticker / Stock / Scrip header
       for (let idx = 0; idx < lines.length; idx++) {
         const line = lines[idx].trim();
         if (!line) continue;
@@ -515,7 +517,6 @@
           }
           return out;
         }
-        // 3) Plain newline / comma / tab symbol list
         for (const p of parts) {
           const sym = normSym(p);
           if (!sym || INDEX_SYMBOLS.has(sym) || BAD_SYMBOL_WORDS.has(sym)) continue;
@@ -558,7 +559,7 @@
     }
 
     async function loadFutSymbols() {
-      // 1) Explicit custom override saved via new FUT List dialog (never blocked by old v1 1-stock cache)
+      // 1) Explicit custom override saved via Stock List dialog
       try {
         const custom = localStorage.getItem(FUT_CUSTOM_KEY);
         if (custom) {
@@ -572,25 +573,33 @@
         }
       } catch {}
 
-      // 2) Permanent repo ./fut_symbols.csv if ever added
+      // 2) Load base FUT repo list
       const customRepo = await tryLoadRepoSymbolFile("./fut_symbols.csv");
-      if (customRepo) {
-        futSymbols = customRepo;
-        futSource = `./fut_symbols.csv (${customRepo.length} FUT)`;
-        setFutBadge(customRepo.length, false);
-        return;
+      const nseRepo = customRepo || await tryLoadRepoSymbolFile("./fo_mktlots.csv");
+
+      if (currentMode === "spot") {
+        const extraRepo = await tryLoadRepoSymbolFile("./missing_stocks_only.csv");
+        const mergedSet = new Set();
+        if (nseRepo) nseRepo.forEach(s => mergedSet.add(s));
+        if (extraRepo) extraRepo.forEach(s => mergedSet.add(s));
+        if (mergedSet.size) {
+          futSymbols = Array.from(mergedSet).sort();
+          futSource = `Repo fo_mktlots + missing_stocks_only (${futSymbols.length} SPOT)`;
+          setFutBadge(futSymbols.length, false);
+          return;
+        }
       }
 
-      // 3) Permanent repo ./fo_mktlots.csv (official NSE F&O list committed to GitHub!)
-      const nseRepo = await tryLoadRepoSymbolFile("./fo_mktlots.csv");
       if (nseRepo) {
         futSymbols = nseRepo;
-        futSource = `Repo ./fo_mktlots.csv (${nseRepo.length} FUT)`;
+        futSource = customRepo
+          ? `./fut_symbols.csv (${customRepo.length} FUT)`
+          : `Repo ./fo_mktlots.csv (${nseRepo.length} FUT)`;
         setFutBadge(nseRepo.length, false);
         return;
       }
 
-      // 4) Legacy browser list fallback only if repo CSVs are absent
+      // 3) Legacy browser list fallback only if repo CSVs are absent
       try {
         const saved = localStorage.getItem(FUT_LEGACY_KEY);
         if (saved) {
@@ -948,7 +957,7 @@
 
       document.getElementById("btnExportAll").style.display = allRows.length ? "inline-flex" : "none";
       document.getElementById("info").textContent =
-        `TF: ${currentTF} | Live: ${scannedCount}/${allRows.length} | Showing: ${filtered.length} | ${futSource}${tsStr}`;
+        `Mode: ${currentMode.toUpperCase()} | TF: ${currentTF} | Live: ${scannedCount}/${allRows.length} | Showing: ${filtered.length} | ${futSource}${tsStr}`;
 
       const tbody = document.getElementById("tbody");
       if (!filtered.length) {
@@ -960,7 +969,7 @@
         return;
       }
 
-      tbody.innerHTML = filtered.slice(0, 300).map(r => {
+      tbody.innerHTML = filtered.map(r => {
         const ret = parseFloat(r.Compounded_Return_Pct) || 0;
         const avg = parseFloat(r.Avg_Trade_Pct) || 0;
         const tip = r._ts ? ` title="Updated ${esc(fmtTimeIST(r._ts))} IST"` : "";
@@ -1002,11 +1011,17 @@
         }
       } catch {}
 
-      if (!allRows.length && futSymbols.length) {
-        allRows = futSymbols.map(s => makeBlankRow(s));
+      if (futSymbols.length) {
+        const present = new Set(allRows.map(r => normSym(r.Symbol)));
+        for (const s of futSymbols) {
+          const clean = normSym(s);
+          if (!present.has(clean)) {
+            allRows.push(makeBlankRow(clean));
+            present.add(clean);
+          }
+        }
       }
 
-      // Overlay cached live market rows from localStorage for instant display on revisit
       const cached = readLiveCache(tf, p, m, atr, slMode);
       if (cached && cached.rows) {
         for (const [sym, row] of Object.entries(cached.rows)) {
@@ -1082,7 +1097,6 @@
       const progFill = document.getElementById("progFill");
       progBox.style.display = "block";
 
-      // Scan unscanned / oldest-cached symbols first so results appear fastest
       const tsMap = new Map();
       for (const r of allRows) tsMap.set(normSym(r.Symbol), Number(r._ts) || 0);
       const queue = [...futSymbols].sort((a, b) => (tsMap.get(normSym(a)) || 0) - (tsMap.get(normSym(b)) || 0));
@@ -1368,7 +1382,7 @@
         fmtNum(t.target11), fmtNum(t.maxHigh), t.exitDate, fmtNum(t.exitPrice), t.exitReason,
         Number(t.pnlPct || 0).toFixed(2), t.result, t.status
       ].map(csvCell).join(",")));
-      downloadCSV(`${activeSym}_FUT_${currentTF}_ST_${lastModalData.p}_${lastModalData.m}.csv`, lines.join("\n"));
+      downloadCSV(`${activeSym}_${currentMode.toUpperCase()}_${currentTF}_ST_${lastModalData.p}_${lastModalData.m}.csv`, lines.join("\n"));
     }
 
     function exportSummaryCSV() {
@@ -1380,7 +1394,21 @@
       ];
       const lines = [hdr.join(",")].concat(allRows.map(r => hdr.map(h => csvCell(r[h] ?? "")).join(",")));
       const { p, m } = getTopParams();
-      downloadCSV(`FUT_${currentTF}_ST_${p}_${m}_summary.csv`, lines.join("\n"));
+      downloadCSV(`${currentMode.toUpperCase()}_${currentTF}_ST_${p}_${m}_summary.csv`, lines.join("\n"));
+    }
+
+    async function switchMode(mode) {
+      if (mode === currentMode) return;
+      scanAbort = true;
+      scanRunId++;
+      scanning = false;
+      document.getElementById("btnScan").disabled = false;
+      document.getElementById("btnStop").style.display = "none";
+      currentMode = mode;
+      document.querySelectorAll(".mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+      await loadFutSymbols();
+      await loadSavedCsvs(currentTF);
+      if (autoLiveEnabled && futSymbols.length) scanFutLive(true);
     }
 
     async function switchTF(tf) {
@@ -1407,6 +1435,7 @@
     }
 
     document.getElementById("tfButtons").addEventListener("click", e => {
+      if (e.target.matches(".mode-btn")) switchMode(e.target.dataset.mode);
       if (e.target.matches(".tf-btn")) switchTF(e.target.dataset.tf);
     });
     document.getElementById("btnAutoLive").addEventListener("click", () => {
@@ -1511,7 +1540,7 @@
         if (list.length) {
           try { localStorage.setItem(FUT_CUSTOM_KEY, list.join("\n")); } catch {}
           futSymbols = list;
-          futSource = `Loaded ${f.name} (${list.length} FUT)`;
+          futSource = `Loaded ${f.name} (${list.length} stocks)`;
           setFutBadge(list.length, false);
           await loadSavedCsvs(currentTF);
           if (autoLiveEnabled) scanFutLive(true);
