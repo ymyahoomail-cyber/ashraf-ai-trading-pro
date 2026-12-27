@@ -226,11 +226,13 @@
 
   <script>
     const RAW_BASE = "https://raw.githubusercontent.com/ymyahoomail-cyber/ashraf-ai-trading-pro/main/public/backtest";
+    const MISSING_RAW_URL = "https://raw.githubusercontent.com/ymyahoomail-cyber/ashraf-ai-trading-pro/main/public/futures-backtest/missing_stocks_only.csv";
     const RENDER_ORIGIN = "https://ashraf-ai-trading-pro.onrender.com";
     const API_BASE = location.hostname === "ashraf-ai-trading-pro.onrender.com" ? "" : RENDER_ORIGIN;
 
     let currentTF = "5m";
     let allRows = [];
+    let missingSymbolsCache = null;
     let modalReqId = 0;
     let activeSym = "";
     let activeRow = null;
@@ -317,6 +319,40 @@
         headers.forEach((h, i) => obj[h] = (vals[i] || "").trim());
         return obj;
       });
+    }
+
+    async function loadMissingSymbols() {
+      if (missingSymbolsCache) return missingSymbolsCache;
+      const bust = Date.now();
+      const urls = [
+        `../futures-backtest/missing_stocks_only.csv?t=${bust}`,
+        `${MISSING_RAW_URL}?t=${bust}`
+      ];
+      for (const u of urls) {
+        try {
+          const res = await fetch(u);
+          if (!res.ok) continue;
+          const text = await res.text();
+          if (/^\s*<!doctype|^\s*<html/i.test(text)) continue;
+          const syms = [];
+          const seen = new Set();
+          for (const rawLine of text.split(/\r?\n/)) {
+            const firstCol = rawLine.split(",")[0];
+            const sym = normSym(firstCol).replace(/^"|"$/g, "");
+            if (!sym || sym === "SYMBOL" || sym === "TICKER" || sym === "SC_CODE") continue;
+            if (!seen.has(sym)) {
+              seen.add(sym);
+              syms.push(sym);
+            }
+          }
+          if (syms.length) {
+            missingSymbolsCache = syms;
+            return syms;
+          }
+        } catch (e) {}
+      }
+      missingSymbolsCache = [];
+      return [];
     }
 
     function parseTradesCSV(text, fallbackSym = "") {
@@ -475,7 +511,30 @@
         const res = await fetch(`./${tf}_summary.csv?t=${Date.now()}`);
         if (!res.ok) throw new Error(`File not found: ${tf}_summary.csv`);
         const text = await res.text();
-        allRows = parseCSV(text);
+        const baseRows = parseCSV(text);
+        const existingSet = new Set(baseRows.map(r => normSym(r.Symbol)));
+
+        const extraSyms = await loadMissingSymbols();
+        const extraRows = [];
+        for (const sym of extraSyms) {
+          if (!existingSet.has(sym)) {
+            existingSet.add(sym);
+            extraRows.push({
+              Symbol: sym,
+              Total_Trades: "",
+              Wins: "",
+              Losses: "",
+              Win_Rate_Pct: "",
+              Compounded_Return_Pct: "",
+              Avg_Trade_Pct: "",
+              CTC_Hits: "",
+              CTC_Hit_Rate_Pct: "",
+              CTC_SL_Exits: "",
+              Overall_Max_High: ""
+            });
+          }
+        }
+        allRows = baseRows.concat(extraRows);
         render();
       } catch (err) {
         document.getElementById("info").textContent = `Error: ${err.message}`;
